@@ -92,4 +92,5 @@ Unverified customers register, verify email, and complete Dojah sandbox KYC so `
 ## Notes
 
 - Decision: 2026-12-07 — Folded Master Spec `E0` (foundation), `E12` (security/audit/observability baseline), and `EmailProvider` port foundation into `E01` so `E01` is independently runnable and testable.
+- Decision: 2026-12-07 — Skipped per-epic `arch-epic` for `E01` (faster 3-day hackathon path); story `1.1` detailed directly from `arch-spine-paysplit.md` and Master Spec Sections 7 & 9.
 - Open question: Confirm tiered `transaction_limits` kobo caps before seeding (`OQ-4` in `initiative-paysplit.md`).
