@@ -1,0 +1,36 @@
+# E05: Visibility, Statements & Notifications — Stories
+
+[[entry]]
+id = 1
+type = "story"
+title = "Balances, dashboard, filtered transaction history, JSON receipts, CSV & export"
+description = "Users query ledger-derived balances, dashboard summaries, filtered transaction history (showing processing accurately), authoritative JSON receipts, reconciled CSV statements, and masked personal data exports."
+verify = "API balances equal ledger entry sums, pending/failed items are excluded from success totals, and CSV statement totals satisfy opening + movements == closing."
+covers = ["E05-REQ-01", "E05-REQ-02", "E05-REQ-03", "E05-REQ-06"]
+okrs = ["OKR-3", "OKR-5"]
+invariants = ["INV-3", "INV-14"]
+after = ["2.1", "4.2"]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "spec — docs/PaySplit Backend Master Build Specification for AI Agents.md#e8-money-views-dashboard-history-receipts-statements",
+]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Transactional outbox emails & PII-safe in-app notifications"
+description = "Lifecycle events enqueue deduplicated outbox email and in-app notification jobs in the same DB transaction as business state, delivering PII-safe Resend templates and user-scoped notification endpoints."
+verify = "Trigger KYC result, salary received, split completed, and failed transfer events; verify 1 outbox notification per event, Resend delivery, and zero full BVN/NIN/account numbers in payloads."
+covers = ["E05-REQ-04", "E05-REQ-05", "E05-REQ-06"]
+okrs = ["OKR-3", "OKR-5"]
+invariants = ["INV-14"]
+after = ["4.3"]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-paysplit/arch-spine-paysplit/arch-spine-paysplit.md#ad-4--db-enforced-idempotency-and-transactional-outbox",
+  "spec — docs/PaySplit Backend Master Build Specification for AI Agents.md#e9-notifications-and-transactional-email",
+]

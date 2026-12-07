@@ -1,0 +1,37 @@
+# E03: Wallets, Beneficiaries & Split Rules — Stories
+
+[[entry]]
+id = 1
+type = "story"
+title = "Wallets CRUD with ledger account & Beneficiaries CRUD with Paystack resolution"
+description = "Users create, edit, and archive purpose-based Wallets backed by zero-balance ledger accounts, and resolve/save external Beneficiaries via Paystack with encrypted, masked account numbers."
+verify = "Create wallet (ledger balance 0), block deletion when balance > 0, resolve bank account via Paystack test mode, and verify beneficiary account numbers are encrypted in DB and masked in responses."
+covers = ["E03-REQ-01", "E03-REQ-02", "E03-REQ-03"]
+okrs = ["OKR-3", "OKR-4", "OKR-5"]
+invariants = ["INV-1", "INV-14"]
+after = ["2.1", "2.2"]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "architecture — _bmad-output/initiative-paysplit/arch-spine-paysplit/arch-spine-paysplit.md#ad-6--centralized-backend-kyc-gate-and-encrypted-pii",
+  "spec — docs/PaySplit Backend Master Build Specification for AI Agents.md#e4-wallets-beneficiaries-and-split-rules",
+]
+
+[[entry]]
+id = 2
+type = "story"
+title = "Priority Split Rules lifecycle, 1-rule-per-destination & expected salary date"
+description = "Users create, activate (KYC-gated), pause, resume, edit, and soft-delete priority split rules (max 1 non-deleted per destination) and configure an informational expected salary day (1-31)."
+verify = "Enforce 1-rule-per-destination DB unique constraint, reject unverified rule activation with 403, audit rule mutations, and verify month-end fallback on expected salary date."
+covers = ["E03-REQ-04", "E03-REQ-05", "E03-REQ-06"]
+okrs = ["OKR-3", "OKR-4", "OKR-5"]
+invariants = ["INV-1", "INV-8", "INV-9"]
+after = [1, "1.2"]
+hitl = false
+risk = "medium"
+refine = true
+references = [
+  "spec — docs/PaySplit Backend Master Build Specification for AI Agents.md#e4-wallets-beneficiaries-and-split-rules",
+  "spec — docs/PaySplit Backend Master Build Specification for AI Agents.md#e5-salary-account-and-pay-in",
+]
