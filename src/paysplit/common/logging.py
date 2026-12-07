@@ -32,6 +32,7 @@ _SENSITIVE_KEY_TOKENS = (
 _JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _BEARER_PATTERN = re.compile(r"(?i)bearer\s+[A-Za-z0-9._-]+")
 _RESEND_KEY_PATTERN = re.compile(r"\bre_[A-Za-z0-9_]{8,}\b")
+_BREVO_KEY_PATTERN = re.compile(r"\bxkeysib-[A-Za-z0-9-]{8,}\b")
 _EMAIL_PATTERN = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _TOKEN_PARAM_PATTERN = re.compile(
     r"([?&](?:token|access_token|refresh_token)=)[^&\s'\"]+",
@@ -54,6 +55,7 @@ def scrub_string(value: str) -> str:
     cleaned = _BEARER_PATTERN.sub(f"Bearer {REDACTED}", value)
     cleaned = _JWT_PATTERN.sub(REDACTED, cleaned)
     cleaned = _RESEND_KEY_PATTERN.sub(REDACTED, cleaned)
+    cleaned = _BREVO_KEY_PATTERN.sub(REDACTED, cleaned)
     cleaned = _TOKEN_PARAM_PATTERN.sub(rf"\1{REDACTED}", cleaned)
     cleaned = _EMAIL_PATTERN.sub(REDACTED, cleaned)
     return cleaned

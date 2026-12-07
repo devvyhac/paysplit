@@ -11,7 +11,7 @@ from paysplit.common.config import Settings
 def test_missing_jwt_secret_aborts_startup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("JWT_SECRET", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost:5432/db")
-    monkeypatch.setenv("RESEND_API_KEY", "re_test_123456")
+    monkeypatch.setenv("BREVO_API_KEY", "xkeysib-test-123456")
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
@@ -20,14 +20,14 @@ def test_missing_jwt_secret_aborts_startup(monkeypatch: pytest.MonkeyPatch) -> N
 def test_missing_database_url_aborts_startup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("JWT_SECRET", "a-very-secure-jwt-secret-key-012345")
-    monkeypatch.setenv("RESEND_API_KEY", "re_test_123456")
+    monkeypatch.setenv("BREVO_API_KEY", "xkeysib-test-123456")
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
 
 
-def test_missing_resend_api_key_aborts_startup(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+def test_missing_brevo_api_key_aborts_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BREVO_API_KEY", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost:5432/db")
     monkeypatch.setenv("JWT_SECRET", "a-very-secure-jwt-secret-key-012345")
 
@@ -41,7 +41,7 @@ def test_alembic_database_url_uses_direct_url_when_set() -> None:
         DATABASE_URL="postgresql+psycopg://u:p@ep-pooler.neon.tech/db",
         DIRECT_DATABASE_URL="postgresql+psycopg://u:p@ep-direct.neon.tech/db",
         JWT_SECRET="a-very-secure-jwt-secret-key-012345",
-        RESEND_API_KEY="re_test_123456",
+        BREVO_API_KEY="xkeysib-test-123456",
     )
     assert settings.alembic_database_url == "postgresql+psycopg://u:p@ep-direct.neon.tech/db"
 
@@ -51,6 +51,6 @@ def test_alembic_database_url_falls_back_to_database_url() -> None:
         _env_file=None,
         DATABASE_URL="postgresql+psycopg://u:p@localhost:5432/db",
         JWT_SECRET="a-very-secure-jwt-secret-key-012345",
-        RESEND_API_KEY="re_test_123456",
+        BREVO_API_KEY="xkeysib-test-123456",
     )
     assert settings.alembic_database_url == "postgresql+psycopg://u:p@localhost:5432/db"

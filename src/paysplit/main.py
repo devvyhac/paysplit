@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -10,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from paysplit.adapters.email.brevo import BrevoEmailProvider
 from paysplit.common.config import Settings, get_settings
 from paysplit.common.db import create_db_engine, create_session_factory
 from paysplit.common.errors import ServiceUnavailableError, register_exception_handlers
@@ -19,6 +21,7 @@ from paysplit.common.rate_limit import InMemoryRateLimiter
 from paysplit.modules.auth.dependencies import public_route
 from paysplit.modules.auth.router import admin_router
 from paysplit.modules.auth.router import router as auth_router
+from paysplit.worker import run_forever
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -31,9 +34,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> Any:
+        stop_event = threading.Event()
+        worker_thread: threading.Thread | None = None
+        if resolved_settings.RUN_EMBEDDED_WORKER and resolved_settings.APP_ENV != "test":
+            email_provider = BrevoEmailProvider(
+                api_key=resolved_settings.BREVO_API_KEY,
+                default_from=resolved_settings.EMAIL_FROM,
+            )
+            worker_thread = threading.Thread(
+                target=run_forever,
+                args=(session_factory, email_provider),
+                kwargs={
+                    "min_poll_seconds": resolved_settings.WORKER_POLL_MIN_SECONDS,
+                    "max_poll_seconds": resolved_settings.WORKER_POLL_MAX_SECONDS,
+                    "max_attempts": resolved_settings.WORKER_MAX_ATTEMPTS,
+                    "stop_event": stop_event,
+                },
+                name="paysplit-outbox-worker",
+                daemon=True,
+            )
+            worker_thread.start()
         try:
             yield
         finally:
+            stop_event.set()
+            if worker_thread is not None:
+                worker_thread.join(timeout=5.0)
             engine.dispose()
 
     app = FastAPI(

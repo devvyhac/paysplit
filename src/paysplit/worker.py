@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -172,6 +173,7 @@ def _process_email_job(
     user_id = uuid.UUID(str(user_id_raw)) if user_id_raw else None
     template = str(payload.get("template", "transactional"))
 
+    provider_name = getattr(email_provider, "provider_name", "email")
     try:
         result = email_provider.send(message)
         with session_factory() as session:
@@ -211,7 +213,7 @@ def _process_email_job(
                     user_id=user_id,
                     template=template,
                     recipient_masked=mask_email(to_email),
-                    provider="resend",
+                    provider=provider_name,
                     status="failed",
                     error_message=scrubbed_err,
                 )
@@ -236,7 +238,7 @@ def _process_email_job(
                     user_id=user_id,
                     template=template,
                     recipient_masked=mask_email(to_email),
-                    provider="resend",
+                    provider=provider_name,
                     status="failed",
                     error_message=scrubbed_err,
                 )
@@ -283,10 +285,11 @@ def run_forever(
     min_poll_seconds: float = 2.0,
     max_poll_seconds: float = 60.0,
     max_attempts: int = 5,
+    stop_event: threading.Event | None = None,
 ) -> None:
     """Run the jobs worker loop with exponential idle backoff (AD-8)."""
     poll_interval = min_poll_seconds
-    while True:
+    while stop_event is None or not stop_event.is_set():
         try:
             count = run_once(session_factory, email_provider, max_attempts=max_attempts)
             if count > 0:
@@ -296,4 +299,38 @@ def run_forever(
         except Exception as exc:
             logger.exception("Worker loop error: %s", type(exc).__name__)
             poll_interval = min(max_poll_seconds, poll_interval * 2.0)
-        time.sleep(poll_interval)
+        if stop_event is not None:
+            stop_event.wait(poll_interval)
+        else:
+            time.sleep(poll_interval)
+
+
+def main() -> None:
+    """Standalone CLI entrypoint (`python -m paysplit.worker`)."""
+    from paysplit.adapters.email.brevo import BrevoEmailProvider
+    from paysplit.common.config import get_settings
+    from paysplit.common.db import create_db_engine, create_session_factory
+    from paysplit.common.logging import configure_logging
+
+    settings = get_settings()
+    configure_logging("DEBUG" if settings.DEBUG else "INFO")
+    engine = create_db_engine(settings.DATABASE_URL)
+    session_factory = create_session_factory(engine)
+    provider = BrevoEmailProvider(
+        api_key=settings.BREVO_API_KEY,
+        default_from=settings.EMAIL_FROM,
+    )
+    try:
+        run_forever(
+            session_factory,
+            provider,
+            min_poll_seconds=settings.WORKER_POLL_MIN_SECONDS,
+            max_poll_seconds=settings.WORKER_POLL_MAX_SECONDS,
+            max_attempts=settings.WORKER_MAX_ATTEMPTS,
+        )
+    finally:
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    main()

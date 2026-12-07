@@ -37,9 +37,9 @@ class Settings(BaseSettings):
     PASSWORD_RESET_TOKEN_TTL_MINUTES: int = Field(default=30, ge=5, le=1440)
     FRONTEND_BASE_URL: str = "http://localhost:3000"
 
-    # Email (Resend)
-    RESEND_API_KEY: str = Field(min_length=1)
-    EMAIL_FROM: str = "PaySplit <onboarding@resend.dev>"
+    # Email (Brevo)
+    BREVO_API_KEY: str = Field(min_length=1)
+    EMAIL_FROM: str = "PaySplit <no-reply@example.com>"
 
     # Rate Limiting (in-memory per-instance; AD-7)
     RATE_LIMIT_LOGIN_MAX: int = Field(default=5, ge=1)
@@ -52,11 +52,12 @@ class Settings(BaseSettings):
     RATE_LIMIT_FORGOT_PASSWORD_WINDOW_SECONDS: int = Field(default=60, ge=1)
 
     # Worker
+    RUN_EMBEDDED_WORKER: bool = True
     WORKER_POLL_MIN_SECONDS: float = Field(default=2.0, gt=0.0)
     WORKER_POLL_MAX_SECONDS: float = Field(default=60.0, gt=0.0)
     WORKER_MAX_ATTEMPTS: int = Field(default=5, ge=1)
 
-    @field_validator("DATABASE_URL", "JWT_SECRET", "RESEND_API_KEY")
+    @field_validator("DATABASE_URL", "JWT_SECRET", "BREVO_API_KEY")
     @classmethod
     def _reject_blank(cls, value: str) -> str:
         if not value.strip():
