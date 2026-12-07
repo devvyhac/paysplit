@@ -1,0 +1,579 @@
+"""Authentication business logic, token rotation, and outbox email queuing."""
+
+from __future__ import annotations
+
+import html
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from paysplit.common.config import Settings
+from paysplit.common.errors import BadRequestError, UnauthorizedError
+from paysplit.common.security import (
+    create_access_token,
+    generate_opaque_token,
+    hash_password,
+    hash_token,
+    verify_password,
+)
+from paysplit.modules.audit import service as audit_service
+from paysplit.modules.auth.models import OneTimeToken, RefreshToken, User
+from paysplit.modules.auth.schemas import (
+    ForgotPasswordRequest,
+    LoginRequest,
+    LogoutRequest,
+    MessageResponse,
+    RefreshRequest,
+    RegisterRequest,
+    ResendVerificationRequest,
+    ResetPasswordRequest,
+    TokenPairResponse,
+    VerifyEmailRequest,
+)
+from paysplit.worker import JOB_TYPE_SEND_EMAIL, enqueue_job
+
+_DUMMY_ARGON2_HASH = hash_password("DummyPasswordForTiming123!")
+
+_GENERIC_REGISTER_MSG = (
+    "Registration received. If your email is eligible, a verification link has been sent."
+)
+_GENERIC_RESEND_MSG = "If your account requires verification, a new link has been sent."
+_GENERIC_FORGOT_MSG = (
+    "If an account exists for that email, password reset instructions have been sent."
+)
+
+
+def _enqueue_verify_email(
+    session: Session,
+    *,
+    settings: Settings,
+    user: User,
+    raw_token: str,
+) -> None:
+    verify_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/verify-email?token={raw_token}"
+    safe_name = html.escape(user.first_name)
+    enqueue_job(
+        session,
+        job_type=JOB_TYPE_SEND_EMAIL,
+        idempotency_key=f"email_verify:{user.id}:{hash_token(raw_token)[:16]}",
+        payload={
+            "user_id": str(user.id),
+            "template": "email_verify",
+            "to": user.email,
+            "subject": "Verify your PaySplit email address",
+            "html": (
+                f"<p>Hi {safe_name},</p>"
+                f"<p>Verify your email by opening <a href='{verify_url}'>this link</a>.</p>"
+            ),
+            "text": f"Hi {user.first_name}, verify your PaySplit email: {verify_url}",
+        },
+    )
+
+
+def _enqueue_password_reset_email(
+    session: Session,
+    *,
+    settings: Settings,
+    user: User,
+    raw_token: str,
+) -> None:
+    reset_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/reset-password?token={raw_token}"
+    safe_name = html.escape(user.first_name)
+    enqueue_job(
+        session,
+        job_type=JOB_TYPE_SEND_EMAIL,
+        idempotency_key=f"password_reset:{user.id}:{hash_token(raw_token)[:16]}",
+        payload={
+            "user_id": str(user.id),
+            "template": "password_reset",
+            "to": user.email,
+            "subject": "Reset your PaySplit password",
+            "html": (
+                f"<p>Hi {safe_name},</p>"
+                f"<p>Reset your password using <a href='{reset_url}'>this link</a>.</p>"
+            ),
+            "text": f"Hi {user.first_name}, reset your PaySplit password: {reset_url}",
+        },
+    )
+
+
+def _issue_token_pair(
+    session: Session,
+    *,
+    settings: Settings,
+    user: User,
+    family_id: uuid.UUID,
+) -> tuple[TokenPairResponse, RefreshToken]:
+    now = datetime.now(UTC)
+    raw_refresh = generate_opaque_token(32)
+    refresh_row = RefreshToken(
+        user_id=user.id,
+        family_id=family_id,
+        token_hash=hash_token(raw_refresh),
+        expires_at=now + timedelta(days=settings.REFRESH_TOKEN_TTL_DAYS),
+    )
+    session.add(refresh_row)
+    session.flush()
+
+    access_token = create_access_token(
+        subject=str(user.id),
+        role=user.role,
+        email_verified=user.email_verified_at is not None,
+        secret=settings.JWT_SECRET,
+        algorithm=settings.JWT_ALGORITHM,
+        ttl_minutes=settings.JWT_ACCESS_TTL_MINUTES,
+    )
+    pair = TokenPairResponse(
+        access_token=access_token,
+        refresh_token=raw_refresh,
+        expires_in=settings.JWT_ACCESS_TTL_MINUTES * 60,
+    )
+    return pair, refresh_row
+
+
+def register_user(
+    session: Session,
+    *,
+    settings: Settings,
+    payload: RegisterRequest,
+    ip_address: str | None,
+) -> MessageResponse:
+    """Register a new user without revealing whether the email already exists."""
+    normalized_email = str(payload.email).strip().lower()
+    existing = session.scalars(
+        select(User).where(func.lower(User.email) == normalized_email)
+    ).first()
+
+    if existing is not None:
+        audit_service.record(
+            session,
+            action="auth.register_duplicate_attempt",
+            actor_user_id=existing.id,
+            actor_role=existing.role,
+            target_type="user",
+            target_id=str(existing.id),
+            ip_address=ip_address,
+        )
+        session.commit()
+        return MessageResponse(message=_GENERIC_REGISTER_MSG)
+
+    now = datetime.now(UTC)
+    user = User(
+        email=normalized_email,
+        password_hash=hash_password(payload.password),
+        first_name=payload.first_name,
+        last_name=payload.last_name,
+        role="user",
+        status="active",
+    )
+    session.add(user)
+    try:
+        session.flush()
+
+        raw_verify_token = generate_opaque_token(32)
+        session.add(
+            OneTimeToken(
+                user_id=user.id,
+                purpose="email_verify",
+                token_hash=hash_token(raw_verify_token),
+                expires_at=now + timedelta(minutes=settings.EMAIL_VERIFY_TOKEN_TTL_MINUTES),
+            )
+        )
+        _enqueue_verify_email(session, settings=settings, user=user, raw_token=raw_verify_token)
+        audit_service.record(
+            session,
+            action="auth.register",
+            actor_user_id=user.id,
+            actor_role=user.role,
+            target_type="user",
+            target_id=str(user.id),
+            ip_address=ip_address,
+        )
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+    return MessageResponse(message=_GENERIC_REGISTER_MSG)
+
+
+def verify_email(
+    session: Session,
+    *,
+    payload: VerifyEmailRequest,
+    ip_address: str | None,
+) -> MessageResponse:
+    """Verify a user's email address with a single-use expiring token."""
+    now = datetime.now(UTC)
+    token_hash = hash_token(payload.token)
+    token_row = session.scalars(
+        select(OneTimeToken)
+        .where(
+            OneTimeToken.purpose == "email_verify",
+            OneTimeToken.token_hash == token_hash,
+        )
+        .with_for_update()
+    ).first()
+
+    if (
+        token_row is None
+        or token_row.used_at is not None
+        or token_row.expires_at <= now
+    ):
+        raise BadRequestError(
+            code="INVALID_OR_EXPIRED_TOKEN",
+            message="Verification token is invalid or has expired.",
+        )
+
+    user = session.get(User, token_row.user_id)
+    if user is None or user.status != "active":
+        raise BadRequestError(
+            code="INVALID_OR_EXPIRED_TOKEN",
+            message="Verification token is invalid or has expired.",
+        )
+
+    token_row.used_at = now
+    if user.email_verified_at is None:
+        user.email_verified_at = now
+
+    audit_service.record(
+        session,
+        action="auth.email_verified",
+        actor_user_id=user.id,
+        actor_role=user.role,
+        target_type="user",
+        target_id=str(user.id),
+        ip_address=ip_address,
+    )
+    session.commit()
+    return MessageResponse(message="Email verified successfully.")
+
+
+def resend_verification(
+    session: Session,
+    *,
+    settings: Settings,
+    payload: ResendVerificationRequest,
+    ip_address: str | None,
+) -> MessageResponse:
+    """Re-issue an email verification token if the user exists and is unverified."""
+    normalized_email = str(payload.email).strip().lower()
+    user = session.scalars(
+        select(User).where(func.lower(User.email) == normalized_email)
+    ).first()
+
+    if user is not None and user.status == "active" and user.email_verified_at is None:
+        now = datetime.now(UTC)
+        session.execute(
+            update(OneTimeToken)
+            .where(
+                OneTimeToken.user_id == user.id,
+                OneTimeToken.purpose == "email_verify",
+                OneTimeToken.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+        raw_verify_token = generate_opaque_token(32)
+        session.add(
+            OneTimeToken(
+                user_id=user.id,
+                purpose="email_verify",
+                token_hash=hash_token(raw_verify_token),
+                expires_at=now + timedelta(minutes=settings.EMAIL_VERIFY_TOKEN_TTL_MINUTES),
+            )
+        )
+        _enqueue_verify_email(session, settings=settings, user=user, raw_token=raw_verify_token)
+        audit_service.record(
+            session,
+            action="auth.verification_resent",
+            actor_user_id=user.id,
+            actor_role=user.role,
+            target_type="user",
+            target_id=str(user.id),
+            ip_address=ip_address,
+        )
+        session.commit()
+
+    return MessageResponse(message=_GENERIC_RESEND_MSG)
+
+
+def login_user(
+    session: Session,
+    *,
+    settings: Settings,
+    payload: LoginRequest,
+    ip_address: str | None,
+) -> TokenPairResponse:
+    """Authenticate a verified user and issue access + rotating refresh tokens."""
+    normalized_email = str(payload.email).strip().lower()
+    user = session.scalars(
+        select(User).where(func.lower(User.email) == normalized_email)
+    ).first()
+
+    if user is None:
+        verify_password(payload.password, _DUMMY_ARGON2_HASH)
+        raise UnauthorizedError(
+            code="INVALID_CREDENTIALS",
+            message="Invalid email or password.",
+        )
+
+    if not verify_password(payload.password, user.password_hash) or user.status != "active":
+        audit_service.record(
+            session,
+            action="auth.login_failed",
+            actor_user_id=user.id,
+            actor_role=user.role,
+            target_type="user",
+            target_id=str(user.id),
+            ip_address=ip_address,
+        )
+        session.commit()
+        raise UnauthorizedError(
+            code="INVALID_CREDENTIALS",
+            message="Invalid email or password.",
+        )
+
+    if user.email_verified_at is None:
+        raise UnauthorizedError(
+            code="EMAIL_NOT_VERIFIED",
+            message="Email address must be verified before logging in.",
+        )
+
+    pair, _ = _issue_token_pair(
+        session,
+        settings=settings,
+        user=user,
+        family_id=uuid.uuid4(),
+    )
+    audit_service.record(
+        session,
+        action="auth.login",
+        actor_user_id=user.id,
+        actor_role=user.role,
+        target_type="user",
+        target_id=str(user.id),
+        ip_address=ip_address,
+    )
+    session.commit()
+    return pair
+
+
+def refresh_tokens(
+    session: Session,
+    *,
+    settings: Settings,
+    payload: RefreshRequest,
+    ip_address: str | None,
+) -> TokenPairResponse:
+    """Rotate a refresh token; revoke the entire family_id if reuse is detected."""
+    now = datetime.now(UTC)
+    token_hash = hash_token(payload.refresh_token)
+    token_row = session.scalars(
+        select(RefreshToken)
+        .where(RefreshToken.token_hash == token_hash)
+        .with_for_update()
+    ).first()
+
+    if token_row is None:
+        raise UnauthorizedError(
+            code="INVALID_REFRESH_TOKEN",
+            message="Invalid refresh token.",
+        )
+
+    if token_row.revoked_at is not None or token_row.replaced_by is not None:
+        session.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.family_id == token_row.family_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        audit_service.record(
+            session,
+            action="auth.refresh_token_reuse_detected",
+            actor_user_id=token_row.user_id,
+            target_type="refresh_token_family",
+            target_id=str(token_row.family_id),
+            ip_address=ip_address,
+        )
+        session.commit()
+        raise UnauthorizedError(
+            code="REFRESH_TOKEN_REUSED",
+            message="Refresh token reuse detected. All sessions in family revoked.",
+        )
+
+    if token_row.expires_at <= now:
+        raise UnauthorizedError(
+            code="EXPIRED_REFRESH_TOKEN",
+            message="Refresh token has expired.",
+        )
+
+    user = session.get(User, token_row.user_id)
+    if user is None or user.status != "active":
+        raise UnauthorizedError(
+            code="INVALID_REFRESH_TOKEN",
+            message="User account is unavailable.",
+        )
+
+    pair, new_row = _issue_token_pair(
+        session,
+        settings=settings,
+        user=user,
+        family_id=token_row.family_id,
+    )
+    token_row.revoked_at = now
+    token_row.replaced_by = new_row.id
+
+    audit_service.record(
+        session,
+        action="auth.token_refreshed",
+        actor_user_id=user.id,
+        actor_role=user.role,
+        target_type="refresh_token_family",
+        target_id=str(token_row.family_id),
+        ip_address=ip_address,
+    )
+    session.commit()
+    return pair
+
+
+def logout_user(
+    session: Session,
+    *,
+    payload: LogoutRequest,
+    ip_address: str | None,
+) -> MessageResponse:
+    """Revoke the presented refresh token."""
+    token_hash = hash_token(payload.refresh_token)
+    token_row = session.scalars(
+        select(RefreshToken)
+        .where(RefreshToken.token_hash == token_hash)
+        .with_for_update()
+    ).first()
+
+    if token_row is not None and token_row.revoked_at is None:
+        token_row.revoked_at = datetime.now(UTC)
+        audit_service.record(
+            session,
+            action="auth.logout",
+            actor_user_id=token_row.user_id,
+            target_type="refresh_token",
+            target_id=str(token_row.id),
+            ip_address=ip_address,
+        )
+        session.commit()
+
+    return MessageResponse(message="Logged out successfully.")
+
+
+def forgot_password(
+    session: Session,
+    *,
+    settings: Settings,
+    payload: ForgotPasswordRequest,
+    ip_address: str | None,
+) -> MessageResponse:
+    """Queue a password reset email without revealing whether the email exists."""
+    normalized_email = str(payload.email).strip().lower()
+    user = session.scalars(
+        select(User).where(func.lower(User.email) == normalized_email)
+    ).first()
+
+    if user is not None and user.status == "active":
+        now = datetime.now(UTC)
+        session.execute(
+            update(OneTimeToken)
+            .where(
+                OneTimeToken.user_id == user.id,
+                OneTimeToken.purpose == "password_reset",
+                OneTimeToken.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+        raw_reset_token = generate_opaque_token(32)
+        session.add(
+            OneTimeToken(
+                user_id=user.id,
+                purpose="password_reset",
+                token_hash=hash_token(raw_reset_token),
+                expires_at=now + timedelta(minutes=settings.PASSWORD_RESET_TOKEN_TTL_MINUTES),
+            )
+        )
+        _enqueue_password_reset_email(
+            session,
+            settings=settings,
+            user=user,
+            raw_token=raw_reset_token,
+        )
+        audit_service.record(
+            session,
+            action="auth.password_reset_requested",
+            actor_user_id=user.id,
+            actor_role=user.role,
+            target_type="user",
+            target_id=str(user.id),
+            ip_address=ip_address,
+        )
+        session.commit()
+
+    return MessageResponse(message=_GENERIC_FORGOT_MSG)
+
+
+def reset_password(
+    session: Session,
+    *,
+    payload: ResetPasswordRequest,
+    ip_address: str | None,
+) -> MessageResponse:
+    """Reset user password with single-use token and revoke all active sessions."""
+    now = datetime.now(UTC)
+    token_hash = hash_token(payload.token)
+    token_row = session.scalars(
+        select(OneTimeToken)
+        .where(
+            OneTimeToken.purpose == "password_reset",
+            OneTimeToken.token_hash == token_hash,
+        )
+        .with_for_update()
+    ).first()
+
+    if (
+        token_row is None
+        or token_row.used_at is not None
+        or token_row.expires_at <= now
+    ):
+        raise BadRequestError(
+            code="INVALID_OR_EXPIRED_TOKEN",
+            message="Password reset token is invalid or has expired.",
+        )
+
+    user = session.get(User, token_row.user_id)
+    if user is None or user.status != "active":
+        raise BadRequestError(
+            code="INVALID_OR_EXPIRED_TOKEN",
+            message="Password reset token is invalid or has expired.",
+        )
+
+    user.password_hash = hash_password(payload.new_password)
+    token_row.used_at = now
+    session.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == user.id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    audit_service.record(
+        session,
+        action="auth.password_reset_completed",
+        actor_user_id=user.id,
+        actor_role=user.role,
+        target_type="user",
+        target_id=str(user.id),
+        ip_address=ip_address,
+    )
+    session.commit()
+    return MessageResponse(message="Password reset successfully.")

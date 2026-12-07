@@ -1,0 +1,282 @@
+"""Real-Postgres tests for health, auth, token family revocation, audit, and outbox."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session, sessionmaker
+from tests.conftest import make_test_settings
+
+from paysplit.adapters.email.port import EmailMessage, EmailProvider, EmailSendResult
+from paysplit.common.db import get_db
+from paysplit.common.security import generate_opaque_token, hash_password, hash_token
+from paysplit.main import create_app
+from paysplit.modules.audit.models import AuditLog
+from paysplit.modules.auth.models import OneTimeToken, RefreshToken, User
+from paysplit.worker import EmailLog, Job, run_once
+
+
+class _RecordingEmailProvider(EmailProvider):
+    def __init__(self) -> None:
+        self.sent: list[EmailMessage] = []
+
+    def send(self, message: EmailMessage) -> EmailSendResult:
+        self.sent.append(message)
+        return EmailSendResult(provider="resend", provider_message_id=f"msg_{len(self.sent)}")
+
+
+def _make_client(pg_session_factory: sessionmaker[Session]) -> tuple[TestClient, object]:
+    settings = make_test_settings()
+    app = create_app(settings)
+
+    def _override_db():
+        session = pg_session_factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    return TestClient(app), app
+
+
+def test_health_ready_ok_and_503_when_db_down(pg_session_factory: sessionmaker[Session]) -> None:
+    client, app = _make_client(pg_session_factory)
+    with client:
+        ok = client.get("/health/ready")
+        assert ok.status_code == 200
+        assert ok.json() == {"status": "ready"}
+
+    # Point engine to unreachable port to verify 503 error envelope
+    down_settings = make_test_settings(
+        DATABASE_URL="postgresql+psycopg://bad:bad@127.0.0.1:59999/bad"
+    )
+    down_app = create_app(down_settings)
+    with TestClient(down_app) as down_client:
+        resp = down_client.get("/health/ready")
+        assert resp.status_code == 503
+        assert resp.json()["error"]["code"] == "DATABASE_UNAVAILABLE"
+        assert "request_id" in resp.json()["error"]
+    app.state.engine.dispose()
+
+
+def test_full_auth_lifecycle_and_refresh_family_revocation(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    client, app = _make_client(pg_session_factory)
+    with client:
+        # 1. Register new user
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "first_name": "Ada",
+                "last_name": "Lovelace",
+                "email": "Ada@Example.com",
+                "password": "StrongPassword1",
+                "confirm_password": "StrongPassword1",
+            },
+        )
+        assert reg.status_code == 202
+
+        # Duplicate email returns identical generic response
+        dup = client.post(
+            "/api/v1/auth/register",
+            json={
+                "first_name": "Ada",
+                "last_name": "Lovelace",
+                "email": "ada@example.com",
+                "password": "StrongPassword1",
+                "confirm_password": "StrongPassword1",
+            },
+        )
+        assert dup.status_code == 202
+        assert dup.json() == reg.json()
+
+        # 2. Unverified login is rejected with 401
+        unverified_login = client.post(
+            "/api/v1/auth/login",
+            json={"email": "ada@example.com", "password": "StrongPassword1"},
+        )
+        assert unverified_login.status_code == 401
+
+        # 3. Worker dispatches queued verification email
+        provider = _RecordingEmailProvider()
+        processed = run_once(pg_session_factory, provider)
+        assert processed == 1
+        assert len(provider.sent) == 1
+        verify_url = provider.sent[0].text.split(": ", 1)[1].strip()
+        raw_verify_token = verify_url.split("token=", 1)[1]
+
+        with pg_session_factory() as session:
+            job = session.scalars(select(Job)).first()
+            assert job is not None and job.status == "completed"
+            email_log = session.scalars(select(EmailLog)).first()
+            assert email_log is not None and email_log.recipient_masked == "a***@example.com"
+
+        # 4. Verify email
+        ver = client.post("/api/v1/auth/verify-email", json={"token": raw_verify_token})
+        assert ver.status_code == 200
+
+        # Reusing verification token fails with 400
+        ver_reuse = client.post("/api/v1/auth/verify-email", json={"token": raw_verify_token})
+        assert ver_reuse.status_code == 400
+
+        # 5. Login succeeds and returns access + refresh tokens
+        login_resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": "ada@example.com", "password": "StrongPassword1"},
+        )
+        assert login_resp.status_code == 200
+        tokens1 = login_resp.json()
+
+        # Access /me with Bearer token
+        me_resp = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {tokens1['access_token']}"},
+        )
+        assert me_resp.status_code == 200
+        assert me_resp.json()["email"] == "ada@example.com"
+
+        # 6. Refresh rotates token
+        ref_resp = client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": tokens1["refresh_token"]},
+        )
+        assert ref_resp.status_code == 200
+        tokens2 = ref_resp.json()
+        assert tokens2["refresh_token"] != tokens1["refresh_token"]
+
+        # 7. Reusing old rotated refresh token revokes the ENTIRE family
+        reuse_resp = client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": tokens1["refresh_token"]},
+        )
+        assert reuse_resp.status_code == 401
+        assert reuse_resp.json()["error"]["code"] == "REFRESH_TOKEN_REUSED"
+
+        # Now tokens2["refresh_token"] is ALSO revoked
+        after_revocation = client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": tokens2["refresh_token"]},
+        )
+        assert after_revocation.status_code == 401
+
+        # 8. Forgot + reset password revokes all active sessions
+        login2 = client.post(
+            "/api/v1/auth/login",
+            json={"email": "ada@example.com", "password": "StrongPassword1"},
+        ).json()
+
+        forgot = client.post("/api/v1/auth/forgot-password", json={"email": "ada@example.com"})
+        assert forgot.status_code == 202
+        assert run_once(pg_session_factory, provider) == 1
+        reset_url = provider.sent[1].text.split(": ", 1)[1].strip()
+        raw_reset_token = reset_url.split("token=", 1)[1]
+
+        reset = client.post(
+            "/api/v1/auth/reset-password",
+            json={
+                "token": raw_reset_token,
+                "new_password": "NewStrongPassword2",
+                "confirm_password": "NewStrongPassword2",
+            },
+        )
+        assert reset.status_code == 200
+
+        # Active refresh token from login2 is now revoked
+        revoked_after_reset = client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": login2["refresh_token"]},
+        )
+        assert revoked_after_reset.status_code == 401
+
+        # New password works
+        new_login = client.post(
+            "/api/v1/auth/login",
+            json={"email": "ada@example.com", "password": "NewStrongPassword2"},
+        )
+        assert new_login.status_code == 200
+
+        # Logout revokes token
+        logout_resp = client.post(
+            "/api/v1/auth/logout",
+            json={"refresh_token": new_login.json()["refresh_token"]},
+        )
+        assert logout_resp.status_code == 200
+
+        with pg_session_factory() as session:
+            actions = set(session.scalars(select(AuditLog.action)).all())
+            assert "auth.register" in actions
+            assert "auth.email_verified" in actions
+            assert "auth.login" in actions
+            assert "auth.refresh_token_reuse_detected" in actions
+            assert "auth.password_reset_completed" in actions
+            assert "auth.logout" in actions
+    app.state.engine.dispose()
+
+
+def test_audit_log_append_only_trigger_if_installed(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    with pg_session_factory() as session:
+        session.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                action="test.immutable",
+                metadata_json={"ok": True},
+            )
+        )
+        session.commit()
+
+        # Check if trigger exists (present when migrated via Alembic)
+        has_trigger = session.execute(
+            text(
+                "SELECT 1 FROM pg_trigger WHERE tgname = 'trg_audit_logs_immutable'"
+            )
+        ).first()
+        if has_trigger:
+            with pytest.raises(DBAPIError):
+                session.execute(update(AuditLog).values(action="tampered"))
+            session.rollback()
+            with pytest.raises(DBAPIError):
+                session.execute(delete(AuditLog))
+            session.rollback()
+
+
+def test_argon2_hash_and_hashed_tokens_in_db(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    raw = generate_opaque_token()
+    with pg_session_factory() as session:
+        user = User(
+            email="bob@example.com",
+            password_hash=hash_password("BobPass123!"),
+            first_name="Bob",
+            last_name="Builder",
+        )
+        session.add(user)
+        session.flush()
+        now = datetime.now(UTC)
+        session.add(
+            OneTimeToken(
+                user_id=user.id,
+                purpose="email_verify",
+                token_hash=hash_token(raw),
+                expires_at=user.created_at or now,
+            )
+        )
+        session.add(
+            RefreshToken(
+                user_id=user.id,
+                family_id=uuid.uuid4(),
+                token_hash=hash_token(raw + "r"),
+                expires_at=now,
+            )
+        )
+        session.commit()
+        assert user.password_hash.startswith("$argon2")

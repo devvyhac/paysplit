@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: paysplit
+          POSTGRES_PASSWORD: paysplit
+          POSTGRES_DB: paysplit_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test
+      DIRECT_DATABASE_URL: postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test
+      TEST_DATABASE_URL: postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test
+      JWT_SECRET: ci-test-jwt-secret-at-least-32-bytes-long-0001
+      RESEND_API_KEY: re_test_ci_placeholder
+      EMAIL_FROM: PaySplit <onboarding@resend.dev>
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "0.5.x"
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --frozen || uv sync
+
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Type check pure core (mypy)
+        run: uv run mypy src/paysplit/core
+
+      - name: Run migrations
+        run: uv run alembic upgrade head
+
+      - name: Run unit tests
+        run: uv run pytest tests/unit
+
+      - name: Run integration and security tests
+        run: uv run pytest tests/integration tests/security

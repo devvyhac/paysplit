@@ -1,0 +1,75 @@
+"""Fail-fast application configuration (E0-S2, AD-8)."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Typed environment configuration. Fails fast if required vars are missing."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    APP_ENV: Literal["development", "test", "production"] = "development"
+    APP_NAME: str = "PaySplit API"
+    DEBUG: bool = False
+    CORS_ORIGINS: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+
+    # Database (AD-8)
+    DATABASE_URL: str = Field(min_length=1)
+    DIRECT_DATABASE_URL: str | None = None
+
+    # Auth & JWT
+    JWT_SECRET: str = Field(min_length=16)
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_TTL_MINUTES: int = Field(default=15, ge=1, le=120)
+    REFRESH_TOKEN_TTL_DAYS: int = Field(default=30, ge=1, le=90)
+    EMAIL_VERIFY_TOKEN_TTL_MINUTES: int = Field(default=60, ge=5, le=1440)
+    PASSWORD_RESET_TOKEN_TTL_MINUTES: int = Field(default=30, ge=5, le=1440)
+    FRONTEND_BASE_URL: str = "http://localhost:3000"
+
+    # Email (Resend)
+    RESEND_API_KEY: str = Field(min_length=1)
+    EMAIL_FROM: str = "PaySplit <onboarding@resend.dev>"
+
+    # Rate Limiting (in-memory per-instance; AD-7)
+    RATE_LIMIT_LOGIN_MAX: int = Field(default=5, ge=1)
+    RATE_LIMIT_LOGIN_WINDOW_SECONDS: int = Field(default=60, ge=1)
+    RATE_LIMIT_REGISTER_MAX: int = Field(default=5, ge=1)
+    RATE_LIMIT_REGISTER_WINDOW_SECONDS: int = Field(default=60, ge=1)
+    RATE_LIMIT_RESEND_MAX: int = Field(default=3, ge=1)
+    RATE_LIMIT_RESEND_WINDOW_SECONDS: int = Field(default=60, ge=1)
+    RATE_LIMIT_FORGOT_PASSWORD_MAX: int = Field(default=3, ge=1)
+    RATE_LIMIT_FORGOT_PASSWORD_WINDOW_SECONDS: int = Field(default=60, ge=1)
+
+    # Worker
+    WORKER_POLL_MIN_SECONDS: float = Field(default=2.0, gt=0.0)
+    WORKER_POLL_MAX_SECONDS: float = Field(default=60.0, gt=0.0)
+    WORKER_MAX_ATTEMPTS: int = Field(default=5, ge=1)
+
+    @field_validator("DATABASE_URL", "JWT_SECRET", "RESEND_API_KEY")
+    @classmethod
+    def _reject_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @property
+    def alembic_database_url(self) -> str:
+        """Direct database URL for migrations, falling back to DATABASE_URL (AD-8)."""
+        return self.DIRECT_DATABASE_URL or self.DATABASE_URL
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached Settings instance."""
+    return Settings()  # type: ignore[call-arg]

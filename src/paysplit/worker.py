@@ -1,0 +1,299 @@
+"""Postgres-backed transactional outbox (`jobs`) and email worker (`AD-2`, `AD-4`, `AD-8`)."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    func,
+    select,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
+
+from paysplit.adapters.email.port import EmailDeliveryError, EmailMessage, EmailProvider
+from paysplit.common.db import Base, TimestampMixin
+from paysplit.common.logging import get_logger, scrub_string
+
+logger = get_logger(__name__)
+
+JOB_TYPE_SEND_EMAIL = "send_email"
+
+
+class Job(TimestampMixin, Base):
+    """Transactional outbox & background job queue row claimed via FOR UPDATE SKIP LOCKED."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'completed', 'dead_letter')",
+            name="ck_jobs_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    job_type: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    run_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+        index=True,
+    )
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class EmailLog(Base):
+    """Immutable log of outbound email delivery attempts (with masked recipient)."""
+
+    __tablename__ = "email_logs"
+    __table_args__ = (
+        CheckConstraint("status IN ('sent', 'failed')", name="ck_email_logs_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("jobs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    template: Mapped[str] = mapped_column(String(64), nullable=False)
+    recipient_masked: Mapped[str] = mapped_column(String(320), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+def mask_email(email: str) -> str:
+    """Mask an email address for safe storage in logs (e.g. a***@example.com)."""
+    local, _, domain = email.partition("@")
+    if not domain:
+        return "***"
+    prefix = local[0] if local else "*"
+    return f"{prefix}***@{domain}"
+
+
+def enqueue_job(
+    session: Session,
+    *,
+    job_type: str,
+    payload: dict[str, Any],
+    idempotency_key: str | None = None,
+    run_at: datetime | None = None,
+) -> Job:
+    """Add a job to the outbox within the caller's open DB transaction (AD-4)."""
+    job = Job(
+        job_type=job_type,
+        payload=payload,
+        idempotency_key=idempotency_key,
+        status="pending",
+        run_at=run_at or datetime.now(UTC),
+    )
+    session.add(job)
+    return job
+
+
+def _claim_next_job(session: Session) -> Job | None:
+    """Claim one due pending job using FOR UPDATE SKIP LOCKED."""
+    now = datetime.now(UTC)
+    stmt = (
+        select(Job)
+        .where(Job.status == "pending", Job.run_at <= now)
+        .order_by(Job.run_at.asc())
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    job = session.scalars(stmt).first()
+    if job is None:
+        return None
+    job.status = "processing"
+    job.locked_at = now
+    job.attempts += 1
+    session.commit()
+    return job
+
+
+def _process_email_job(
+    session_factory: sessionmaker[Session],
+    email_provider: EmailProvider,
+    job: Job,
+    *,
+    max_attempts: int,
+) -> None:
+    """Execute an email job outside any DB transaction (AD-2), then record outcome."""
+    payload = job.payload
+    to_email = str(payload["to"])
+    message = EmailMessage(
+        to=to_email,
+        subject=str(payload["subject"]),
+        html=str(payload["html"]),
+        text=str(payload["text"]),
+        idempotency_key=job.idempotency_key,
+    )
+    user_id_raw = payload.get("user_id")
+    user_id = uuid.UUID(str(user_id_raw)) if user_id_raw else None
+    template = str(payload.get("template", "transactional"))
+
+    try:
+        result = email_provider.send(message)
+        with session_factory() as session:
+            db_job = session.get(Job, job.id)
+            if db_job is not None:
+                db_job.status = "completed"
+                db_job.locked_at = None
+                db_job.last_error = None
+            session.add(
+                EmailLog(
+                    job_id=job.id,
+                    user_id=user_id,
+                    template=template,
+                    recipient_masked=mask_email(to_email),
+                    provider=result.provider,
+                    provider_message_id=result.provider_message_id,
+                    status="sent",
+                )
+            )
+            session.commit()
+    except EmailDeliveryError as exc:
+        scrubbed_err = scrub_string(str(exc))[:1000]
+        with session_factory() as session:
+            db_job = session.get(Job, job.id)
+            if db_job is not None:
+                db_job.locked_at = None
+                db_job.last_error = scrubbed_err
+                if exc.retryable and db_job.attempts < max_attempts:
+                    backoff = min(300, 2**db_job.attempts)
+                    db_job.status = "pending"
+                    db_job.run_at = datetime.now(UTC) + timedelta(seconds=backoff)
+                else:
+                    db_job.status = "dead_letter"
+            session.add(
+                EmailLog(
+                    job_id=job.id,
+                    user_id=user_id,
+                    template=template,
+                    recipient_masked=mask_email(to_email),
+                    provider="resend",
+                    status="failed",
+                    error_message=scrubbed_err,
+                )
+            )
+            session.commit()
+    except Exception as exc:
+        scrubbed_err = scrub_string(f"{type(exc).__name__}: {exc}")[:1000]
+        with session_factory() as session:
+            db_job = session.get(Job, job.id)
+            if db_job is not None:
+                db_job.locked_at = None
+                db_job.last_error = scrubbed_err
+                if db_job.attempts < max_attempts:
+                    backoff = min(300, 2**db_job.attempts)
+                    db_job.status = "pending"
+                    db_job.run_at = datetime.now(UTC) + timedelta(seconds=backoff)
+                else:
+                    db_job.status = "dead_letter"
+            session.add(
+                EmailLog(
+                    job_id=job.id,
+                    user_id=user_id,
+                    template=template,
+                    recipient_masked=mask_email(to_email),
+                    provider="resend",
+                    status="failed",
+                    error_message=scrubbed_err,
+                )
+            )
+            session.commit()
+
+
+def run_once(
+    session_factory: sessionmaker[Session],
+    email_provider: EmailProvider,
+    *,
+    max_attempts: int = 5,
+    batch_size: int = 20,
+) -> int:
+    """Claim and process up to `batch_size` due jobs. Returns count processed."""
+    processed = 0
+    for _ in range(batch_size):
+        with session_factory() as session:
+            job = _claim_next_job(session)
+        if job is None:
+            break
+        if job.job_type == JOB_TYPE_SEND_EMAIL:
+            _process_email_job(
+                session_factory,
+                email_provider,
+                job,
+                max_attempts=max_attempts,
+            )
+        else:
+            with session_factory() as session:
+                db_job = session.get(Job, job.id)
+                if db_job is not None:
+                    db_job.status = "dead_letter"
+                    db_job.last_error = f"Unsupported job_type: {job.job_type}"
+                    session.commit()
+        processed += 1
+    return processed
+
+
+def run_forever(
+    session_factory: sessionmaker[Session],
+    email_provider: EmailProvider,
+    *,
+    min_poll_seconds: float = 2.0,
+    max_poll_seconds: float = 60.0,
+    max_attempts: int = 5,
+) -> None:
+    """Run the jobs worker loop with exponential idle backoff (AD-8)."""
+    poll_interval = min_poll_seconds
+    while True:
+        try:
+            count = run_once(session_factory, email_provider, max_attempts=max_attempts)
+            if count > 0:
+                poll_interval = min_poll_seconds
+            else:
+                poll_interval = min(max_poll_seconds, poll_interval * 2.0)
+        except Exception as exc:
+            logger.exception("Worker loop error: %s", type(exc).__name__)
+            poll_interval = min(max_poll_seconds, poll_interval * 2.0)
+        time.sleep(poll_interval)
