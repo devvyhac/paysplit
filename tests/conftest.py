@@ -7,7 +7,8 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, text
+from pydantic import ValidationError
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -17,18 +18,24 @@ from paysplit.common.db import Base, create_session_factory
 from paysplit.modules.audit import models as _audit_models  # noqa: F401
 from paysplit.modules.auth import models as _auth_models  # noqa: F401
 
+_DEFAULT_TEST_DB_URL = "postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test"
+
+
+def _resolve_test_db_url() -> str:
+    env_url = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    if env_url:
+        return env_url
+    try:
+        return Settings().DATABASE_URL  # type: ignore[call-arg]
+    except ValidationError:
+        return _DEFAULT_TEST_DB_URL
+
 
 def make_test_settings(**overrides: Any) -> Settings:
     """Create a deterministic Settings object for tests."""
     defaults: dict[str, Any] = {
         "APP_ENV": "test",
-        "DATABASE_URL": os.environ.get(
-            "TEST_DATABASE_URL",
-            os.environ.get(
-                "DATABASE_URL",
-                "postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test",
-            ),
-        ),
+        "DATABASE_URL": _resolve_test_db_url(),
         "JWT_SECRET": "test-jwt-secret-key-at-least-32-bytes-01",
         "RESEND_API_KEY": "re_test_dummy_key_0001",
         "EMAIL_FROM": "PaySplit <onboarding@resend.dev>",
@@ -43,14 +50,11 @@ def make_test_settings(**overrides: Any) -> Settings:
 @pytest.fixture(scope="session")
 def pg_engine():
     """Provide a real PostgreSQL engine, skipping if Postgres is unavailable."""
-    url = os.environ.get("TEST_DATABASE_URL") or os.environ.get(
-        "DATABASE_URL",
-        "postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test",
-    )
+    url = _resolve_test_db_url()
     engine = create_engine(
         url,
         pool_pre_ping=True,
-        connect_args={"connect_timeout": 2},
+        connect_args={"connect_timeout": 5},
         future=True,
     )
     try:
@@ -61,12 +65,14 @@ def pg_engine():
         pytest.skip(f"PostgreSQL is unavailable for integration tests: {exc}")
         return
 
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    managed_schema = not inspect(engine).has_table("users")
+    if managed_schema:
+        Base.metadata.create_all(engine)
     try:
         yield engine
     finally:
-        Base.metadata.drop_all(engine)
+        if managed_schema:
+            Base.metadata.drop_all(engine)
         engine.dispose()
 
 
