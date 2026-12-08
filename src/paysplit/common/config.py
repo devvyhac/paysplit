@@ -46,6 +46,13 @@ class Settings(BaseSettings):
     DIDIT_WORKFLOW_ID: str = ""
     DIDIT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
 
+    # Payments (Paystack)
+    PAYSTACK_SECRET_KEY: str = ""
+    PAYSTACK_WEBHOOK_SECRET: str = ""
+    PAYSTACK_BASE_URL: str = "https://api.paystack.co"
+    PAYSTACK_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
+    PAYSTACK_DVA_PREFERRED_BANK: str = "test-bank"
+
     # Email (Brevo)
     BREVO_API_KEY: str = Field(min_length=1)
     EMAIL_FROM: str = "PaySplit <no-reply@example.com>"

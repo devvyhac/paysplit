@@ -31,6 +31,10 @@ logger = get_logger(__name__)
 
 JOB_TYPE_SEND_EMAIL = "send_email"
 JOB_TYPE_KYC_NOTIFICATION = "kyc_notification"
+JOB_TYPE_EXECUTE_SPLIT = "execute_split"
+REGISTERED_JOB_TYPES: frozenset[str] = frozenset(
+    {JOB_TYPE_SEND_EMAIL, JOB_TYPE_KYC_NOTIFICATION}
+)
 
 
 class Job(TimestampMixin, Base):
@@ -139,7 +143,11 @@ def _claim_next_job(session: Session) -> Job | None:
     now = datetime.now(UTC)
     stmt = (
         select(Job)
-        .where(Job.status == "pending", Job.run_at <= now)
+        .where(
+            Job.status == "pending",
+            Job.run_at <= now,
+            Job.job_type.in_(REGISTERED_JOB_TYPES),
+        )
         .order_by(Job.run_at.asc())
         .limit(1)
         .with_for_update(skip_locked=True)

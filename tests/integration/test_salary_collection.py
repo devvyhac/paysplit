@@ -1,0 +1,363 @@
+"""Real-Postgres integration tests for collection accounts, pay-in webhooks & replay."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+from tests.conftest import make_test_settings
+from tests.fakes import FakePaymentProvider
+
+from paysplit.adapters.email.port import EmailMessage, EmailSendResult
+from paysplit.common.security import create_access_token, encrypt_pii, hash_password
+from paysplit.core.kyc_types import KycStatus, StepStatus
+from paysplit.main import create_app
+from paysplit.modules.audit.models import AuditLog
+from paysplit.modules.auth.models import User
+from paysplit.modules.collection_accounts.models import CollectionAccount
+from paysplit.modules.kyc.models import KycVerification
+from paysplit.modules.ledger.models import LedgerAccount, LedgerTransaction
+from paysplit.modules.ledger.service import verify_account
+from paysplit.modules.salary.models import SalaryPayment
+from paysplit.modules.users.models import UserProfile
+from paysplit.modules.webhooks.models import ProviderEvent
+from paysplit.worker import JOB_TYPE_EXECUTE_SPLIT, Job, run_once
+
+
+class _StubEmailProvider:
+    provider_name = "stub"
+
+    def send(self, message: EmailMessage) -> EmailSendResult:
+        return EmailSendResult(provider="stub", provider_message_id="msg-1")
+
+
+def _create_user(
+    session_factory: sessionmaker[Session],
+    *,
+    email: str,
+    kyc_approved: bool = True,
+) -> User:
+    settings = make_test_settings()
+    with session_factory() as session:
+        user = User(
+            email=email,
+            password_hash=hash_password("StrongPass123!"),
+            first_name="Ada",
+            last_name="Okafor",
+            role="user",
+            email_verified_at=datetime.now(UTC),
+            status="active",
+        )
+        session.add(user)
+        session.flush()
+        session.add(
+            UserProfile(
+                user_id=user.id,
+                country="NG",
+                phone="+2348012345678",
+            )
+        )
+        if kyc_approved:
+            session.add(
+                KycVerification(
+                    user_id=user.id,
+                    provider="didit",
+                    provider_reference=f"didit_{user.id}",
+                    overall_status=KycStatus.APPROVED.value,
+                    id_type="bvn",
+                    identifier_encrypted=encrypt_pii("12345678901", settings.PII_ENCRYPTION_KEY),
+                    identifier_last4="8901",
+                    identity_status=StepStatus.PASSED.value,
+                    liveness_status=StepStatus.PASSED.value,
+                    tier="verified",
+                )
+            )
+        session.commit()
+        session.refresh(user)
+        return user
+
+
+def _auth_headers(user: User, secret: str) -> dict[str, str]:
+    token = create_access_token(
+        subject=str(user.id),
+        role=user.role,
+        email_verified=user.email_verified_at is not None,
+        secret=secret,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_provision_and_get_salary_account_idempotent(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    fake_payment = FakePaymentProvider()
+    app.state.payment_provider = fake_payment
+    try:
+        user = _create_user(pg_session_factory, email="verified@example.com", kyc_approved=True)
+        headers = _auth_headers(user, settings.JWT_SECRET)
+
+        with TestClient(app) as client:
+            missing_resp = client.get("/api/v1/salary-account", headers=headers)
+            assert missing_resp.status_code == 404
+            assert missing_resp.json()["error"]["code"] == "COLLECTION_ACCOUNT_NOT_FOUND"
+
+            first_resp = client.post("/api/v1/salary-account", headers=headers)
+            assert first_resp.status_code == 201
+            body1 = first_resp.json()
+            assert body1["status"] == "active"
+            assert body1["provider"] == "paystack"
+            assert len(body1["account_number"]) == 10
+            assert body1["bank_name"] == "Wema Bank"
+            assert body1["currency"] == "NGN"
+
+            second_resp = client.post("/api/v1/salary-account", headers=headers)
+            assert second_resp.status_code == 200
+            assert second_resp.json()["id"] == body1["id"]
+            assert second_resp.json()["account_number"] == body1["account_number"]
+
+            get_resp = client.get("/api/v1/salary-account", headers=headers)
+            assert get_resp.status_code == 200
+            assert get_resp.json()["account_number"] == body1["account_number"]
+            assert get_resp.json()["ledger_account_id"] == body1["ledger_account_id"]
+
+        assert fake_payment.calls == ["create_virtual_account"]
+        with pg_session_factory() as session:
+            acct_count = session.scalar(select(func.count()).select_from(CollectionAccount))
+            assert acct_count == 1
+            ledger_acct = session.get(LedgerAccount, body1["ledger_account_id"])
+            assert ledger_acct is not None
+            assert ledger_acct.account_type == "salary"
+    finally:
+        app.state.engine.dispose()
+
+
+def test_provision_rejected_for_unverified_kyc(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    fake_payment = FakePaymentProvider()
+    app.state.payment_provider = fake_payment
+    try:
+        user = _create_user(pg_session_factory, email="nokyc@example.com", kyc_approved=False)
+        headers = _auth_headers(user, settings.JWT_SECRET)
+
+        with TestClient(app) as client:
+            resp = client.post("/api/v1/salary-account", headers=headers)
+        assert resp.status_code == 403
+        err = resp.json()["error"]
+        assert err["code"] == "KYC_REQUIRED"
+        assert err["details"]["next_step"] == "start_kyc"
+        assert fake_payment.calls == []
+    finally:
+        app.state.engine.dispose()
+
+
+def test_provision_failure_saves_failed_and_retries_cleanly(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    fake_payment = FakePaymentProvider(fail_on_create=True)
+    app.state.payment_provider = fake_payment
+    try:
+        user = _create_user(pg_session_factory, email="retry@example.com", kyc_approved=True)
+        headers = _auth_headers(user, settings.JWT_SECRET)
+
+        with TestClient(app) as client:
+            fail_resp = client.post("/api/v1/salary-account", headers=headers)
+            assert fail_resp.status_code == 502
+            assert fail_resp.json()["error"]["code"] == "PAYMENT_PROVIDER_ERROR"
+
+            with pg_session_factory() as session:
+                acct = session.scalars(
+                    select(CollectionAccount).where(CollectionAccount.user_id == user.id)
+                ).first()
+                assert acct is not None
+                assert acct.status == "failed"
+                assert acct.last_error is not None
+
+            fake_payment.fail_on_create = False
+            retry_resp = client.post("/api/v1/salary-account", headers=headers)
+            assert retry_resp.status_code == 201
+            assert retry_resp.json()["status"] == "active"
+            assert retry_resp.json()["last_error"] is None
+    finally:
+        app.state.engine.dispose()
+
+
+def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    fake_payment = FakePaymentProvider()
+    app.state.payment_provider = fake_payment
+    try:
+        user = _create_user(pg_session_factory, email="payin@example.com", kyc_approved=True)
+        headers = _auth_headers(user, settings.JWT_SECRET)
+
+        with TestClient(app) as client:
+            prov_resp = client.post("/api/v1/salary-account", headers=headers)
+            assert prov_resp.status_code == 201
+            account_number = prov_resp.json()["account_number"]
+            ledger_account_id = prov_resp.json()["ledger_account_id"]
+
+            # 1. Invalid signature -> 401 before JSON parsing or ProviderEvent write
+            bad_sig_resp = client.post(
+                "/api/v1/webhooks/payments",
+                content=b'{"event":"charge.success"}',
+                headers={"X-Paystack-Signature": "invalid-sig"},
+            )
+            assert bad_sig_resp.status_code == 401
+            assert bad_sig_resp.json()["error"]["code"] == "INVALID_WEBHOOK_SIGNATURE"
+
+            # 2. Valid simulated pay-in -> credited + ledger + execute_split job
+            sim = fake_payment.simulate_pay_in(
+                account_number=account_number,
+                amount_kobo=600_000_00,
+                currency="NGN",
+                reference="ref_salary_001",
+            )
+            ok_resp = client.post(
+                "/api/v1/webhooks/payments",
+                content=sim.raw_body,
+                headers=sim.headers,
+            )
+            assert ok_resp.status_code == 200
+            assert ok_resp.json() == {"status": "ok", "duplicate": False, "outcome": "credited"}
+
+            # 3. Duplicate event_key -> 200 duplicate: true, 0 balance change
+            dup_resp = client.post(
+                "/api/v1/webhooks/payments",
+                content=sim.raw_body,
+                headers=sim.headers,
+            )
+            assert dup_resp.status_code == 200
+            assert dup_resp.json() == {"status": "ok", "duplicate": True}
+
+            # 4. Unknown account_number -> unmatched SalaryPayment + AuditLog
+            unknown_sim = fake_payment.simulate_pay_in(
+                account_number="9999999999",
+                amount_kobo=150_000_00,
+                currency="NGN",
+                reference="ref_unknown_001",
+            )
+            unknown_resp = client.post(
+                "/api/v1/webhooks/payments",
+                content=unknown_sim.raw_body,
+                headers=unknown_sim.headers,
+            )
+            assert unknown_resp.status_code == 200
+            assert unknown_resp.json() == {
+                "status": "ok",
+                "duplicate": False,
+                "outcome": "unmatched",
+            }
+
+        # Verify worker does not dead-letter execute_split (AD-10)
+        processed = run_once(pg_session_factory, _StubEmailProvider())
+        assert processed == 0
+
+        with pg_session_factory() as session:
+            verification = verify_account(session, ledger_account_id)
+            assert verification.is_balanced is True
+            assert verification.cached_balance == 600_000_00
+            assert verification.computed_balance == 600_000_00
+
+            credited = session.scalars(
+                select(SalaryPayment).where(SalaryPayment.provider_reference == "ref_salary_001")
+            ).first()
+            assert credited is not None
+            assert credited.status == "credited"
+            assert credited.user_id == user.id
+
+            unmatched = session.scalars(
+                select(SalaryPayment).where(SalaryPayment.provider_reference == "ref_unknown_001")
+            ).first()
+            assert unmatched is not None
+            assert unmatched.status == "unmatched"
+            assert unmatched.user_id is None
+
+            split_job = session.scalars(
+                select(Job).where(Job.job_type == JOB_TYPE_EXECUTE_SPLIT)
+            ).first()
+            assert split_job is not None
+            assert split_job.status == "pending"
+            assert split_job.idempotency_key == f"split:{credited.id}"
+
+            unmatched_audit = session.scalars(
+                select(AuditLog).where(AuditLog.action == "salary.pay_in_unmatched")
+            ).first()
+            assert unmatched_audit is not None
+
+            ev_count = session.scalar(select(func.count()).select_from(ProviderEvent))
+            assert ev_count == 2
+    finally:
+        app.state.engine.dispose()
+
+
+def test_concurrent_five_thread_webhook_replay_single_credit(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    fake_payment = FakePaymentProvider()
+    app.state.payment_provider = fake_payment
+    try:
+        user = _create_user(pg_session_factory, email="concurrent@example.com", kyc_approved=True)
+        headers = _auth_headers(user, settings.JWT_SECRET)
+
+        with TestClient(app) as client:
+            prov_resp = client.post("/api/v1/salary-account", headers=headers)
+            assert prov_resp.status_code == 201
+            account_number = prov_resp.json()["account_number"]
+            ledger_account_id = prov_resp.json()["ledger_account_id"]
+
+            sim = fake_payment.simulate_pay_in(
+                account_number=account_number,
+                amount_kobo=450_000_00,
+                currency="NGN",
+                reference="ref_concurrent_5x",
+            )
+
+            def send_one(_idx: int) -> tuple[int, dict[str, object]]:
+                resp = client.post(
+                    "/api/v1/webhooks/payments",
+                    content=sim.raw_body,
+                    headers=sim.headers,
+                )
+                return resp.status_code, resp.json()
+
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                results = list(pool.map(send_one, range(5)))
+
+        assert all(status == 200 for status, _ in results)
+        non_dup = [body for _, body in results if body.get("duplicate") is False]
+        dups = [body for _, body in results if body.get("duplicate") is True]
+        assert len(non_dup) == 1
+        assert len(dups) == 4
+
+        with pg_session_factory() as session:
+            payment_count = session.scalar(select(func.count()).select_from(SalaryPayment))
+            tx_count = session.scalar(select(func.count()).select_from(LedgerTransaction))
+            job_count = session.scalar(
+                select(func.count())
+                .select_from(Job)
+                .where(Job.job_type == JOB_TYPE_EXECUTE_SPLIT)
+            )
+            assert payment_count == 1
+            assert tx_count == 1
+            assert job_count == 1
+
+            verification = verify_account(session, ledger_account_id)
+            assert verification.is_balanced is True
+            assert verification.cached_balance == 450_000_00
+            assert verification.computed_balance == 450_000_00
+    finally:
+        app.state.engine.dispose()

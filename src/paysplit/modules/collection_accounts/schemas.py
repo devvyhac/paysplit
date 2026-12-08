@@ -1,0 +1,24 @@
+"""Pydantic schemas for /api/v1/salary-account endpoints (E02-REQ-05, AD-10)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from paysplit.common.schemas import BaseResponse
+
+
+class SalaryAccountResponse(BaseResponse):
+    """Salary Collection Account details including full virtual NUBAN for employer transfers."""
+
+    id: uuid.UUID
+    status: str
+    provider: str
+    account_number: str | None = None
+    bank_name: str | None = None
+    account_name: str | None = None
+    currency: str
+    ledger_account_id: uuid.UUID
+    last_error: str | None = None
+    created_at: datetime
+    updated_at: datetime

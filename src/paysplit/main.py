@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from paysplit.adapters.email.brevo import BrevoEmailProvider
+from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
 from paysplit.adapters.verification.didit import DiditVerificationAdapter
 from paysplit.adapters.verification.router import VerificationRouter
 from paysplit.common.config import Settings, get_settings
@@ -23,6 +24,7 @@ from paysplit.common.rate_limit import InMemoryRateLimiter
 from paysplit.modules.auth.dependencies import public_route
 from paysplit.modules.auth.router import admin_router
 from paysplit.modules.auth.router import router as auth_router
+from paysplit.modules.collection_accounts.router import router as collection_accounts_router
 from paysplit.modules.kyc.router import router as kyc_router
 from paysplit.modules.users.router import router as users_router
 from paysplit.modules.webhooks.router import router as webhooks_router
@@ -84,6 +86,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout_seconds=resolved_settings.DIDIT_TIMEOUT_SECONDS,
     )
     app.state.verification_router = VerificationRouter({"NG": didit_adapter})
+    app.state.payment_provider = PaystackPaymentAdapter(
+        secret_key=resolved_settings.PAYSTACK_SECRET_KEY,
+        webhook_secret=resolved_settings.PAYSTACK_WEBHOOK_SECRET,
+        base_url=resolved_settings.PAYSTACK_BASE_URL,
+        timeout_seconds=resolved_settings.PAYSTACK_TIMEOUT_SECONDS,
+        preferred_bank=resolved_settings.PAYSTACK_DVA_PREFERRED_BANK,
+        app_env=resolved_settings.APP_ENV,
+    )
 
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
@@ -118,6 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_router, prefix="/api/v1")
     app.include_router(users_router, prefix="/api/v1")
     app.include_router(kyc_router, prefix="/api/v1")
+    app.include_router(collection_accounts_router, prefix="/api/v1")
     app.include_router(webhooks_router, prefix="/api/v1")
 
     return app

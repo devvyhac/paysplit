@@ -1,0 +1,201 @@
+"""Two-phase Salary Collection Account provisioning & retrieval (AD-2, AD-9, E02-REQ-05)."""
+
+from __future__ import annotations
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from paysplit.adapters.payment.port import PaymentProvider, PaymentProviderError
+from paysplit.common.errors import AppError, ConflictError, NotFoundError
+from paysplit.common.logging import scrub_string
+from paysplit.core.ledger_rules import AccountType
+from paysplit.modules.audit import service as audit_service
+from paysplit.modules.auth.models import User
+from paysplit.modules.collection_accounts.models import CollectionAccount
+from paysplit.modules.collection_accounts.schemas import SalaryAccountResponse
+from paysplit.modules.kyc import service as kyc_service
+from paysplit.modules.ledger import service as ledger_service
+from paysplit.modules.users.models import UserProfile
+
+
+def _to_response(acct: CollectionAccount) -> SalaryAccountResponse:
+    return SalaryAccountResponse(
+        id=acct.id,
+        status=acct.status,
+        provider=acct.provider,
+        account_number=acct.account_number,
+        bank_name=acct.bank_name,
+        account_name=acct.account_name,
+        currency=acct.currency,
+        ledger_account_id=acct.ledger_account_id,
+        last_error=acct.last_error,
+        created_at=acct.created_at,
+        updated_at=acct.updated_at,
+    )
+
+
+def provision_collection_account(
+    session_factory: sessionmaker[Session],
+    *,
+    payment_provider: PaymentProvider,
+    user: User,
+    ip_address: str | None = None,
+) -> tuple[SalaryAccountResponse, bool]:
+    """Provision a Paystack virtual account in two lock-free transactions (AD-2, AD-9).
+
+    Returns (SalaryAccountResponse, created) where created=True maps to HTTP 201 and
+    created=False maps to HTTP 200 when an active account already exists.
+    """
+    with session_factory() as session:
+        kyc_service.assert_kyc_approved(
+            session,
+            user,
+            action="provision_collection_account",
+        )
+
+        existing = session.scalars(
+            select(CollectionAccount)
+            .where(CollectionAccount.user_id == user.id)
+            .with_for_update()
+        ).first()
+
+        if existing is not None:
+            if existing.status == "active":
+                return _to_response(existing), False
+            if existing.status == "pending":
+                raise ConflictError(
+                    code="PROVISIONING_IN_PROGRESS",
+                    message="Salary collection account provisioning is already in progress.",
+                )
+            existing.status = "pending"
+            existing.last_error = None
+            session.commit()
+            account_id = existing.id
+        else:
+            salary_ledger = ledger_service.create_user_ledger_account(
+                session,
+                user.id,
+                AccountType.SALARY,
+                currency="NGN",
+            )
+            acct = CollectionAccount(
+                user_id=user.id,
+                ledger_account_id=salary_ledger.id,
+                provider=payment_provider.provider_name,
+                currency="NGN",
+                status="pending",
+            )
+            session.add(acct)
+            try:
+                session.commit()
+                account_id = acct.id
+            except IntegrityError as exc:
+                session.rollback()
+                raced = session.scalars(
+                    select(CollectionAccount).where(CollectionAccount.user_id == user.id)
+                ).first()
+                if raced is not None and raced.status == "active":
+                    return _to_response(raced), False
+                raise ConflictError(
+                    code="PROVISIONING_IN_PROGRESS",
+                    message="Salary collection account provisioning is already in progress.",
+                ) from exc
+
+        profile = session.scalars(
+            select(UserProfile).where(UserProfile.user_id == user.id)
+        ).first()
+        phone = profile.phone if profile is not None else None
+        user_id = user.id
+        user_role = user.role
+        email = user.email
+        first_name = user.first_name
+        last_name = user.last_name
+
+    try:
+        result = payment_provider.create_virtual_account(
+            user_id=str(user_id),
+            email=email,
+            first_name=first_name,
+            last_name=last_name,
+            phone=phone,
+        )
+    except PaymentProviderError as exc:
+        scrubbed = scrub_string(exc.message)[:1000]
+        with session_factory() as session:
+            acct_row = session.get(CollectionAccount, account_id)
+            if acct_row is not None and acct_row.status == "pending":
+                acct_row.status = "failed"
+                acct_row.last_error = scrubbed
+                audit_service.record(
+                    session,
+                    action="collection_account.provision_failed",
+                    actor_user_id=user_id,
+                    actor_role=user_role,
+                    target_type="collection_account",
+                    target_id=str(acct_row.id),
+                    ip_address=ip_address,
+                    metadata={
+                        "provider": payment_provider.provider_name,
+                        "error_code": exc.code,
+                    },
+                )
+                session.commit()
+        raise AppError(
+            status_code=502,
+            code="PAYMENT_PROVIDER_ERROR",
+            message=exc.message,
+            details={"next_step": "retry_provision"},
+        ) from exc
+
+    with session_factory() as session:
+        acct_row = session.scalars(
+            select(CollectionAccount)
+            .where(CollectionAccount.id == account_id)
+            .with_for_update()
+        ).first()
+        if acct_row is None:
+            raise NotFoundError(
+                code="COLLECTION_ACCOUNT_NOT_FOUND",
+                message="Collection account record not found.",
+            )
+        acct_row.provider = result.provider
+        acct_row.provider_customer_id = result.provider_customer_id
+        acct_row.provider_account_id = result.provider_account_id
+        acct_row.account_number = result.account_number
+        acct_row.bank_name = result.bank_name
+        acct_row.account_name = result.account_name
+        acct_row.currency = result.currency
+        acct_row.status = "active"
+        acct_row.last_error = None
+        audit_service.record(
+            session,
+            action="collection_account.provisioned",
+            actor_user_id=user_id,
+            actor_role=user_role,
+            target_type="collection_account",
+            target_id=str(acct_row.id),
+            ip_address=ip_address,
+            metadata={
+                "provider": result.provider,
+                "bank_name": result.bank_name,
+                "account_last4": result.account_number[-4:],
+                "currency": result.currency,
+            },
+        )
+        session.commit()
+        session.refresh(acct_row)
+        return _to_response(acct_row), True
+
+
+def get_collection_account(session: Session, *, user: User) -> SalaryAccountResponse:
+    """Return the authenticated user's Salary Collection Account or raise 404."""
+    acct = session.scalars(
+        select(CollectionAccount).where(CollectionAccount.user_id == user.id)
+    ).first()
+    if acct is None:
+        raise NotFoundError(
+            code="COLLECTION_ACCOUNT_NOT_FOUND",
+            message="No salary collection account has been provisioned.",
+        )
+    return _to_response(acct)

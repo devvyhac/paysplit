@@ -503,6 +503,37 @@ def apply_webhook_event(
     return ver
 
 
+def assert_kyc_approved(session: Session, user: User, *, action: str) -> None:
+    """Verify user is active and KYC-approved without requiring a synthetic amount (AD-9)."""
+    if user.status != "active":
+        raise ForbiddenError(
+            code="ACCOUNT_INACTIVE",
+            message="Your account is not active.",
+            details={"next_step": "contact_support", "action": action},
+        )
+
+    ver = _latest_verification(session, user.id)
+    if ver is None or ver.overall_status != KycStatus.APPROVED.value:
+        next_step = (
+            "start_kyc"
+            if ver is None
+            else derive_next_action(
+                KycStatus(ver.overall_status),
+                ver.identity_status,
+                ver.liveness_status,
+            )
+        )
+        raise ForbiddenError(
+            code="KYC_REQUIRED",
+            message="Complete and pass KYC verification before performing this action.",
+            details={
+                "next_step": next_step,
+                "action": action,
+                "overall_status": ver.overall_status if ver is not None else "not_started",
+            },
+        )
+
+
 def assert_can_disburse(
     session: Session,
     user: User,

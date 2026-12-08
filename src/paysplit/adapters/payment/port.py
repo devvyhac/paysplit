@@ -1,0 +1,111 @@
+"""PaymentProvider protocol and normalized DTOs (AD-1, INV-13)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Protocol
+
+
+class PaymentProviderError(Exception):
+    """Typed error raised by payment provider adapters."""
+
+    def __init__(
+        self,
+        *,
+        code: str,
+        message: str,
+        status_code: int = 502,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.retryable = retryable
+
+
+@dataclass(frozen=True, slots=True)
+class VirtualAccountResult:
+    """Normalized dedicated virtual account provisioned by a payment provider."""
+
+    provider: str
+    provider_customer_id: str
+    provider_account_id: str
+    account_number: str
+    bank_name: str
+    account_name: str
+    currency: str = "NGN"
+
+
+@dataclass(frozen=True, slots=True)
+class PayInWebhookEvent:
+    """Normalized pay-in webhook event parsed from a provider callback."""
+
+    provider: str
+    event_key: str
+    event_type: str
+    provider_reference: str
+    account_number: str
+    amount_kobo: int
+    currency: str
+    paid_at: datetime
+    is_confirmed_pay_in: bool
+    raw_metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class SimulatedPayInEvent:
+    """Signed sandbox pay-in webhook payload ready for delivery to /webhooks/payments."""
+
+    provider: str
+    headers: dict[str, str]
+    raw_body: bytes
+    payload: dict[str, Any]
+    signature: str
+
+
+class PaymentProvider(Protocol):
+    """Vendor-agnostic payment provider port (INV-13)."""
+
+    provider_name: str
+
+    def create_virtual_account(
+        self,
+        *,
+        user_id: str,
+        email: str,
+        first_name: str,
+        last_name: str,
+        phone: str | None = None,
+    ) -> VirtualAccountResult:
+        """Create or fetch a provider customer and assign a dedicated virtual account."""
+        ...
+
+    def verify_webhook_signature(
+        self,
+        *,
+        raw_body: bytes,
+        signature: str | None,
+    ) -> bool:
+        """Verify provider webhook HMAC signature against raw request bytes."""
+        ...
+
+    def parse_pay_in_webhook(
+        self,
+        *,
+        payload: dict[str, Any],
+    ) -> PayInWebhookEvent:
+        """Parse a verified pay-in webhook payload into normalized event fields."""
+        ...
+
+    def simulate_pay_in(
+        self,
+        *,
+        account_number: str,
+        amount_kobo: int,
+        currency: str = "NGN",
+        reference: str | None = None,
+    ) -> SimulatedPayInEvent:
+        """Build a signed sandbox pay-in webhook event for non-production environments."""
+        ...

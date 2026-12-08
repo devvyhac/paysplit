@@ -10,12 +10,14 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from paysplit.adapters.payment.port import PaymentProvider, PaymentProviderError
 from paysplit.adapters.verification.router import VerificationRouter
 from paysplit.common.db import get_db
 from paysplit.common.errors import BadRequestError, ServiceUnavailableError, UnauthorizedError
 from paysplit.common.logging import get_logger, scrub_value
 from paysplit.modules.auth.dependencies import public_route
 from paysplit.modules.kyc import service as kyc_service
+from paysplit.modules.salary import service as salary_service
 from paysplit.modules.webhooks.models import ProviderEvent
 
 logger = get_logger(__name__)
@@ -88,3 +90,74 @@ async def receive_kyc_webhook(
     kyc_service.apply_webhook_event(session, event=event)
     session.commit()
     return {"status": "ok", "duplicate": False}
+
+
+@router.post("/payments", dependencies=[Depends(public_route)])
+async def receive_payment_webhook(
+    request: Request,
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify Paystack HMAC-SHA512 signature, dedupe event, and process salary pay-in."""
+    raw_body = await request.body()
+    signature = request.headers.get("X-Paystack-Signature")
+
+    payment_provider: PaymentProvider | None = getattr(
+        request.app.state, "payment_provider", None
+    )
+    if payment_provider is None:
+        raise ServiceUnavailableError(
+            code="PAYMENT_PROVIDER_UNAVAILABLE",
+            message="Payment provider is not configured.",
+        )
+
+    if not payment_provider.verify_webhook_signature(raw_body=raw_body, signature=signature):
+        logger.warning("Rejected payment webhook with invalid HMAC signature")
+        raise UnauthorizedError(
+            code="INVALID_WEBHOOK_SIGNATURE",
+            message="Invalid webhook signature.",
+        )
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BadRequestError(
+            code="INVALID_WEBHOOK_PAYLOAD",
+            message="Webhook body must be valid JSON.",
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise BadRequestError(
+            code="INVALID_WEBHOOK_PAYLOAD",
+            message="Webhook JSON payload must be an object.",
+        )
+
+    try:
+        event = payment_provider.parse_pay_in_webhook(payload=payload)
+    except PaymentProviderError as exc:
+        raise BadRequestError(code=exc.code, message=exc.message) from exc
+
+    safe_payload = scrub_value(payload)
+    provider_event = ProviderEvent(
+        provider=event.provider,
+        event_key=event.event_key,
+        event_type=event.event_type,
+        payload=safe_payload if isinstance(safe_payload, dict) else {},
+        signature_valid=True,
+        processed_at=datetime.now(UTC),
+    )
+
+    try:
+        with session.begin_nested():
+            session.add(provider_event)
+            session.flush()
+    except IntegrityError:
+        session.rollback()
+        return {"status": "ok", "duplicate": True}
+
+    outcome = salary_service.process_pay_in_webhook(session, event=event)
+    if outcome == "duplicate":
+        session.commit()
+        return {"status": "ok", "duplicate": True}
+
+    session.commit()
+    return {"status": "ok", "duplicate": False, "outcome": outcome}

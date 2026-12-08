@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
+from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
+from paysplit.adapters.payment.port import (
+    PayInWebhookEvent,
+    PaymentProviderError,
+    SimulatedPayInEvent,
+    VirtualAccountResult,
+)
 from paysplit.adapters.verification.port import (
     VerificationCodeResult,
     VerificationLivenessResult,
@@ -180,3 +189,104 @@ class FakeVerificationAdapter:
             overall_status=KycStatus.PENDING_REVIEW,
             raw_status=raw_status,
         )
+
+
+class FakePaymentProvider:
+    """Deterministic in-memory PaymentProvider for unit and integration tests."""
+
+    provider_name: str = "paystack"
+
+    def __init__(
+        self,
+        *,
+        webhook_secret: str = "test-paystack-webhook-secret",
+        fail_on_create: bool = False,
+        app_env: str = "test",
+    ) -> None:
+        self.webhook_secret = webhook_secret
+        self.fail_on_create = fail_on_create
+        self.calls: list[str] = []
+        self._delegate = PaystackPaymentAdapter(
+            secret_key=webhook_secret,
+            webhook_secret=webhook_secret,
+            app_env=app_env,
+        )
+
+    def create_virtual_account(
+        self,
+        *,
+        user_id: str,
+        email: str,
+        first_name: str,
+        last_name: str,
+        phone: str | None = None,
+    ) -> VirtualAccountResult:
+        self.calls.append("create_virtual_account")
+        if self.fail_on_create:
+            raise PaymentProviderError(
+                code="PAYMENT_PROVIDER_ERROR",
+                message="Simulated Paystack DVA failure.",
+                status_code=502,
+                retryable=True,
+            )
+        suffix = str(abs(hash(user_id)) % 10_000_000_000).zfill(10)
+        return VirtualAccountResult(
+            provider=self.provider_name,
+            provider_customer_id=f"CUS_{uuid.uuid4().hex[:10]}",
+            provider_account_id=f"DVA_{uuid.uuid4().hex[:10]}",
+            account_number=suffix,
+            bank_name="Wema Bank",
+            account_name=f"{first_name} {last_name}".strip(),
+            currency="NGN",
+        )
+
+    def verify_webhook_signature(
+        self,
+        *,
+        raw_body: bytes,
+        signature: str | None,
+    ) -> bool:
+        return self._delegate.verify_webhook_signature(
+            raw_body=raw_body,
+            signature=signature,
+        )
+
+    def parse_pay_in_webhook(
+        self,
+        *,
+        payload: dict[str, Any],
+    ) -> PayInWebhookEvent:
+        return self._delegate.parse_pay_in_webhook(payload=payload)
+
+    def simulate_pay_in(
+        self,
+        *,
+        account_number: str,
+        amount_kobo: int,
+        currency: str = "NGN",
+        reference: str | None = None,
+    ) -> SimulatedPayInEvent:
+        self.calls.append("simulate_pay_in")
+        return self._delegate.simulate_pay_in(
+            account_number=account_number,
+            amount_kobo=amount_kobo,
+            currency=currency,
+            reference=reference,
+        )
+
+    def build_raw_webhook(
+        self,
+        *,
+        payload: dict[str, Any],
+    ) -> tuple[bytes, str]:
+        raw_body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        sig = hmac.new(
+            self.webhook_secret.encode("utf-8"),
+            raw_body,
+            hashlib.sha512,
+        ).hexdigest()
+        return raw_body, sig
+
+    @staticmethod
+    def now_iso() -> str:
+        return datetime.now(UTC).isoformat().replace("+00:00", "Z")
