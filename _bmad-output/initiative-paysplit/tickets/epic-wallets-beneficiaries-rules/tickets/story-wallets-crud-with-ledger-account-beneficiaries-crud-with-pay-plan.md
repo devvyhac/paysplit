@@ -3,7 +3,7 @@ title: 'Wallets CRUD with ledger account & Beneficiaries CRUD with Paystack reso
 type: feature
 ticket: 1
 created: '2026-12-08'
-status: built
+status: done
 baseline_revision: '3ba8b7de49c8e01d1257f641bbed0d823de9c6b5'
 route: full
 route_source: auto
