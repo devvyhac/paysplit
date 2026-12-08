@@ -3,7 +3,7 @@ title: 'Paystack virtual collection account, pay-in webhook & sandbox simulation
 type: feature
 ticket: '2'
 created: '2026-12-08'
-status: built
+status: done
 baseline_revision: '5625b4e12f71a796fa9f9251efff44f523d10ac8'
 route: full
 route_source: auto

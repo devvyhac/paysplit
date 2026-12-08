@@ -26,6 +26,7 @@ companions:
   - _bmad-output/initiative-paysplit/arch-spine-paysplit/arch-spine-paysplit.md
 after:
   - epic-identity-onboarding-kyc
+status: done
 refined: true
 risk: high
 ---
