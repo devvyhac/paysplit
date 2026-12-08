@@ -1,9 +1,10 @@
-"""Dojah sandbox VerificationProvider adapter using sync httpx + raw-body HMAC (AD-2, INV-13)."""
+"""Didit sandbox VerificationProvider adapter using sync httpx + HMAC (AD-2, INV-13)."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import uuid
 from typing import Any
 
@@ -22,39 +23,51 @@ from paysplit.core.kyc_types import KycStatus, StepStatus, derive_overall_status
 
 logger = get_logger(__name__)
 
+_VERIFIED_STATUSES = {"approved", "verified", "passed", "completed", "success"}
+_FAILED_STATUSES = {"declined", "rejected", "failed", "invalid", "error"}
 
-class DojahVerificationAdapter:
-    """Nigeria BVN/NIN + liveness adapter backed by Dojah sandbox REST API."""
 
-    provider_name: str = "dojah"
+def _normalize_didit_status(raw_status: str) -> str:
+    """Map Didit status strings to normalized 'verified', 'failed', or 'pending'."""
+    lowered = raw_status.strip().lower()
+    if lowered in _VERIFIED_STATUSES:
+        return "verified"
+    if lowered in _FAILED_STATUSES:
+        return "failed"
+    return "pending"
+
+
+class DiditVerificationAdapter:
+    """Nigeria BVN/NIN + passive liveness adapter backed by Didit verification REST API."""
+
+    provider_name: str = "didit"
 
     def __init__(
         self,
         *,
-        app_id: str,
         api_key: str,
         webhook_secret: str,
-        base_url: str = "https://sandbox.dojah.io",
+        base_url: str = "https://verification.didit.me",
+        workflow_id: str = "",
         timeout_seconds: float = 15.0,
         client: httpx.Client | None = None,
     ) -> None:
-        self._app_id = app_id
         self._api_key = api_key
         self._webhook_secret = webhook_secret
         self._base_url = base_url.rstrip("/")
+        self._workflow_id = workflow_id
         self._timeout = timeout_seconds
         self._client = client
 
     def _headers(self) -> dict[str, str]:
-        if not self._app_id or not self._api_key:
+        if not self._api_key:
             raise VerificationError(
                 code="KYC_PROVIDER_NOT_CONFIGURED",
-                message="Dojah sandbox credentials are not configured.",
+                message="Didit sandbox credentials are not configured.",
                 status_code=503,
             )
         return {
-            "AppId": self._app_id,
-            "Authorization": self._api_key,
+            "x-api-key": self._api_key,
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
@@ -89,7 +102,7 @@ class DojahVerificationAdapter:
                         json=json_body,
                     )
         except httpx.TimeoutException as exc:
-            logger.warning("Dojah request timed out for %s %s", method, path)
+            logger.warning("Didit request timed out for %s %s", method, path)
             raise VerificationError(
                 code="KYC_PROVIDER_TIMEOUT",
                 message="Identity verification provider timed out. Please try again.",
@@ -97,7 +110,7 @@ class DojahVerificationAdapter:
                 retryable=True,
             ) from exc
         except httpx.HTTPError as exc:
-            logger.warning("Dojah transport error for %s %s: %s", method, path, type(exc).__name__)
+            logger.warning("Didit transport error for %s %s: %s", method, path, type(exc).__name__)
             raise VerificationError(
                 code="KYC_PROVIDER_UNAVAILABLE",
                 message="Identity verification provider is temporarily unavailable.",
@@ -112,7 +125,7 @@ class DojahVerificationAdapter:
                 status_code=503,
                 retryable=True,
             )
-        if resp.status_code == 400 or resp.status_code == 404 or resp.status_code == 422:
+        if resp.status_code in {400, 404, 422}:
             raise VerificationError(
                 code="KYC_VERIFICATION_FAILED",
                 message="Identity verification could not be completed with the supplied details.",
@@ -127,7 +140,15 @@ class DojahVerificationAdapter:
                 retryable=False,
             )
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise VerificationError(
+                code="KYC_PROVIDER_ERROR",
+                message="Identity verification provider returned an invalid response.",
+                status_code=502,
+                retryable=True,
+            ) from exc
         return data if isinstance(data, dict) else {}
 
     def start_kyc(
@@ -140,12 +161,16 @@ class DojahVerificationAdapter:
         last_name: str,
         phone: str | None = None,
     ) -> VerificationStartResult:
-        """Submit BVN or NIN lookup to Dojah without logging raw PII."""
+        """Submit Nigerian BVN or NIN database validation to Didit without logging raw PII."""
         normalized_type = id_type.lower()
+        payload: dict[str, Any] = {
+            "issuing_state": "NGA",
+            "vendor_data": user_id,
+        }
         if normalized_type == "bvn":
-            data = self._request("GET", "/api/v1/kyc/bvn/full", params={"bvn": identifier})
+            payload["nga_bank_verification_number"] = identifier
         elif normalized_type == "nin":
-            data = self._request("GET", "/api/v1/kyc/nin", params={"nin": identifier})
+            payload["nga_national_id"] = identifier
         else:
             raise VerificationError(
                 code="UNSUPPORTED_ID_TYPE",
@@ -153,32 +178,38 @@ class DojahVerificationAdapter:
                 status_code=422,
             )
 
-        entity = data.get("entity") if isinstance(data.get("entity"), dict) else data
-        provider_ref = str(
-            entity.get("reference_id")
-            or data.get("reference_id")
-            or f"dojah_{user_id}_{uuid.uuid4().hex[:12]}"
+        data = self._request("POST", "/v3/database-validation/", json_body=payload)
+        db_val = (
+            data.get("database_validation")
+            if isinstance(data.get("database_validation"), dict)
+            else data
         )
-        requires_code = bool(entity.get("otp_required") or entity.get("requires_code"))
-        raw_status = str(entity.get("status") or ("otp_required" if requires_code else "verified"))
+        provider_ref = str(
+            data.get("session_id")
+            or db_val.get("session_id")
+            or db_val.get("reference_id")
+            or data.get("reference_id")
+            or f"didit_{user_id}_{uuid.uuid4().hex[:12]}"
+        )
+        raw_provider_status = str(
+            db_val.get("status") or data.get("status") or "pending"
+        )
+        mapped = _normalize_didit_status(raw_provider_status)
         failure_reason: str | None = None
 
-        if entity.get("valid") is False or raw_status.lower() in {
-            "failed",
-            "rejected",
-            "invalid",
-            "error",
-        }:
+        if mapped == "failed" or db_val.get("valid") is False:
             identity_status = StepStatus.FAILED.value
+            mapped = "failed"
             failure_reason = str(
-                entity.get("message")
-                or entity.get("failure_reason")
+                db_val.get("message")
+                or db_val.get("failure_reason")
+                or data.get("message")
                 or "Identity verification failed."
             )
-        elif requires_code:
-            identity_status = StepStatus.ACTION_REQUIRED.value
-        else:
+        elif mapped == "verified":
             identity_status = StepStatus.PASSED.value
+        else:
+            identity_status = StepStatus.PENDING.value
 
         liveness_status = StepStatus.NOT_STARTED.value
         overall = derive_overall_status(identity_status, liveness_status)
@@ -188,9 +219,9 @@ class DojahVerificationAdapter:
             identity_status=identity_status,
             liveness_status=liveness_status,
             overall_status=overall,
-            requires_code=requires_code,
+            requires_code=False,
             failure_reason=failure_reason,
-            raw_status=raw_status,
+            raw_status=mapped,
         )
 
     def submit_code(
@@ -199,40 +230,17 @@ class DojahVerificationAdapter:
         provider_reference: str,
         code: str,
     ) -> VerificationCodeResult:
-        """Validate OTP/challenge code with Dojah."""
-        try:
-            data = self._request(
-                "POST",
-                "/api/v1/kyc/otp/validate",
-                json_body={"reference_id": provider_reference, "code": code},
-            )
-        except VerificationError as exc:
-            if exc.code == "KYC_VERIFICATION_FAILED":
-                return VerificationCodeResult(
-                    provider=self.provider_name,
-                    provider_reference=provider_reference,
-                    identity_status=StepStatus.ACTION_REQUIRED.value,
-                    overall_status=KycStatus.ACTION_REQUIRED,
-                    verified=False,
-                    failure_reason="Invalid or expired verification code.",
-                    raw_status="otp_failed",
-                )
-            raise
-
-        entity = data.get("entity") if isinstance(data.get("entity"), dict) else data
-        verified = bool(entity.get("valid", True))
-        identity_status = (
-            StepStatus.PASSED.value if verified else StepStatus.ACTION_REQUIRED.value
-        )
-        overall = derive_overall_status(identity_status, StepStatus.NOT_STARTED.value)
+        """Check provider status cleanly for flows that invoke challenge-code submission."""
+        status_result = self.get_status(provider_reference=provider_reference)
+        verified = status_result.identity_status == StepStatus.PASSED.value
         return VerificationCodeResult(
             provider=self.provider_name,
             provider_reference=provider_reference,
-            identity_status=identity_status,
-            overall_status=overall,
+            identity_status=status_result.identity_status,
+            overall_status=status_result.overall_status,
             verified=verified,
-            failure_reason=None if verified else "Invalid or expired verification code.",
-            raw_status=str(entity.get("status") or ("verified" if verified else "otp_failed")),
+            failure_reason=None if verified else "Challenge code verification is not completed.",
+            raw_status=status_result.raw_status,
         )
 
     def start_liveness(
@@ -241,22 +249,39 @@ class DojahVerificationAdapter:
         provider_reference: str,
         selfie_image: str,
     ) -> VerificationLivenessResult:
-        """Submit selfie/liveness check to Dojah; keeps status pending until confirmed."""
+        """Submit passive liveness check to Didit without logging raw selfie/PII."""
         data = self._request(
             "POST",
-            "/api/v1/ml/liveness",
-            json_body={"reference_id": provider_reference, "image": selfie_image},
+            "/v3/liveness/",
+            json_body={"session_id": provider_reference, "image": selfie_image},
         )
-        entity = data.get("entity") if isinstance(data.get("entity"), dict) else data
-        raw_status = str(entity.get("status") or "pending_review").lower()
-        liveness_status = StepStatus.PENDING_REVIEW.value
+        liveness_obj = data.get("liveness") if isinstance(data.get("liveness"), dict) else data
+        raw_provider_status = str(
+            liveness_obj.get("status") or data.get("status") or "pending"
+        )
+        mapped = _normalize_didit_status(raw_provider_status)
+        failure_reason: str | None = None
+
+        if mapped == "verified":
+            liveness_status = StepStatus.PASSED.value
+        elif mapped == "failed":
+            liveness_status = StepStatus.FAILED.value
+            failure_reason = str(
+                liveness_obj.get("message")
+                or liveness_obj.get("failure_reason")
+                or "Liveness verification failed."
+            )
+        else:
+            liveness_status = StepStatus.PENDING_REVIEW.value
+
         overall = derive_overall_status(StepStatus.PASSED.value, liveness_status)
         return VerificationLivenessResult(
             provider=self.provider_name,
             provider_reference=provider_reference,
             liveness_status=liveness_status,
             overall_status=overall,
-            raw_status=raw_status,
+            failure_reason=failure_reason,
+            raw_status=mapped,
         )
 
     def get_status(
@@ -264,16 +289,40 @@ class DojahVerificationAdapter:
         *,
         provider_reference: str,
     ) -> VerificationStatusResult:
-        """Query verification status from Dojah."""
-        data = self._request(
-            "GET",
-            "/api/v1/kyc/verification",
-            params={"reference_id": provider_reference},
+        """Query verification session decision from Didit."""
+        data = self._request("GET", f"/v3/session/{provider_reference}/decision/")
+        decision = data.get("decision") if isinstance(data.get("decision"), dict) else data
+        raw_provider_status = str(
+            decision.get("status") or data.get("status") or "pending"
         )
-        entity = data.get("entity") if isinstance(data.get("entity"), dict) else data
-        raw_status = str(entity.get("status") or "pending_review").lower()
-        identity_status = str(entity.get("identity_status") or StepStatus.PASSED.value)
-        liveness_status = str(entity.get("liveness_status") or StepStatus.PENDING_REVIEW.value)
+        mapped = _normalize_didit_status(raw_provider_status)
+
+        db_val = decision.get("database_validation")
+        if isinstance(db_val, dict) and db_val.get("status"):
+            id_mapped = _normalize_didit_status(str(db_val["status"]))
+        else:
+            id_mapped = mapped
+
+        liveness_obj = decision.get("liveness")
+        if isinstance(liveness_obj, dict) and liveness_obj.get("status"):
+            live_mapped = _normalize_didit_status(str(liveness_obj["status"]))
+        else:
+            live_mapped = mapped
+
+        identity_status = (
+            StepStatus.PASSED.value
+            if id_mapped == "verified"
+            else StepStatus.FAILED.value
+            if id_mapped == "failed"
+            else StepStatus.PENDING.value
+        )
+        liveness_status = (
+            StepStatus.PASSED.value
+            if live_mapped == "verified"
+            else StepStatus.FAILED.value
+            if live_mapped == "failed"
+            else StepStatus.PENDING_REVIEW.value
+        )
         overall = derive_overall_status(identity_status, liveness_status)
         return VerificationStatusResult(
             provider=self.provider_name,
@@ -281,7 +330,7 @@ class DojahVerificationAdapter:
             identity_status=identity_status,
             liveness_status=liveness_status,
             overall_status=overall,
-            raw_status=raw_status,
+            raw_status=mapped,
         )
 
     def verify_webhook_signature(
@@ -290,41 +339,69 @@ class DojahVerificationAdapter:
         raw_body: bytes,
         signature: str | None,
     ) -> bool:
-        """Verify HMAC-SHA256 signature on raw webhook body (INV-14)."""
+        """Verify HMAC-SHA256 signature on raw body or canonical JSON (X-Signature-V2)."""
         if not self._webhook_secret or not signature:
             return False
         provided = signature.strip()
         if provided.lower().startswith("sha256="):
             provided = provided[7:]
-        expected = hmac.new(
-            self._webhook_secret.encode("utf-8"),
-            raw_body,
-            hashlib.sha256,
-        ).hexdigest()
-        return hmac.compare_digest(expected.lower(), provided.lower())
+
+        secret_bytes = self._webhook_secret.encode("utf-8")
+        expected_raw = hmac.new(secret_bytes, raw_body, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(expected_raw.lower(), provided.lower()):
+            return True
+
+        try:
+            parsed = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False
+        if not isinstance(parsed, dict):
+            return False
+
+        canonical_bytes = json.dumps(
+            parsed,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        expected_v2 = hmac.new(secret_bytes, canonical_bytes, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected_v2.lower(), provided.lower())
 
     def parse_webhook(
         self,
         *,
         payload: dict[str, Any],
     ) -> VerificationWebhookEvent:
-        """Map a verified Dojah webhook payload into a normalized event."""
-        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        """Map a verified Didit webhook payload into a normalized event."""
+        decision = payload.get("decision") if isinstance(payload.get("decision"), dict) else None
+        data = (
+            decision
+            if decision is not None
+            else (payload.get("data") if isinstance(payload.get("data"), dict) else payload)
+        )
         provider_reference = str(
-            data.get("reference_id")
+            payload.get("session_id")
+            or data.get("session_id")
+            or data.get("reference_id")
             or payload.get("reference_id")
-            or data.get("verification_id")
+            or payload.get("verification_id")
             or ""
         )
-        event_type = str(payload.get("event") or payload.get("type") or "kyc.updated")
+        event_type = str(
+            payload.get("webhook_type")
+            or payload.get("event")
+            or payload.get("type")
+            or "status.updated"
+        )
         raw_status = str(
-            data.get("status")
-            or payload.get("status")
+            payload.get("status")
+            or data.get("status")
             or data.get("verification_status")
-            or "pending_review"
+            or "pending"
         ).lower()
         event_key = str(
             payload.get("event_id")
+            or payload.get("webhook_id")
             or payload.get("id")
             or hashlib.sha256(
                 f"{provider_reference}:{event_type}:{raw_status}".encode()
@@ -338,17 +415,17 @@ class DojahVerificationAdapter:
             str(data.get("failure_reason")) if data.get("failure_reason") else None
         )
 
-        if raw_status in {"approved", "verified", "success", "completed"}:
+        if raw_status in _VERIFIED_STATUSES:
             identity_status = (
                 str(data["identity_status"]).lower() if data.get("identity_status") else None
             )
             liveness_status = StepStatus.PASSED.value
             overall_status = KycStatus.APPROVED
-        elif raw_status in {"rejected", "failed", "declined"}:
+        elif raw_status in _FAILED_STATUSES:
             liveness_status = StepStatus.FAILED.value
             overall_status = KycStatus.REJECTED
-            failure_reason = failure_reason or "Verification was rejected by provider."
-        elif raw_status in {"reverification_required", "expired"}:
+            failure_reason = failure_reason or "Verification was declined by provider."
+        elif raw_status in {"reverification_required", "expired", "abandoned"}:
             overall_status = KycStatus.REVERIFICATION_REQUIRED
         elif raw_status in {"action_required", "otp_required"}:
             identity_status = StepStatus.ACTION_REQUIRED.value

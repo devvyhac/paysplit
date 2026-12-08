@@ -36,7 +36,7 @@ context:
 - `AD-2`: Use sync SQLAlchemy 2.0 (`psycopg` 3) and never hold open DB transactions while calling `EmailProvider` over HTTP.
 
 **Never:**
-- Implement profile setup, Dojah BVN/NIN + liveness KYC, KYC webhooks, or `assert_can_disburse` gating (owned by Story `1.2`).
+- Implement profile setup, Didit BVN/NIN + liveness KYC, KYC webhooks, or `assert_can_disburse` gating (owned by Story `1.2`).
 - Implement ledger postings, virtual collection accounts, wallets, beneficiaries, or split rules (owned by `E02` and `E03`).
 - Implement TOTP MFA (deferred P2).
 - Commit secrets or `.env` files to version control.

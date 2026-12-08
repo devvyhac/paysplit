@@ -19,7 +19,6 @@ from paysplit.modules.auth.models import User
 
 def test_kyc_responses_and_logs_contain_zero_plaintext_bvn_or_nin(
     pg_session_factory: sessionmaker[Session],
-    caplog: object,
 ) -> None:
     settings = make_test_settings()
     app = create_app(settings)
@@ -49,8 +48,6 @@ def test_kyc_responses_and_logs_contain_zero_plaintext_bvn_or_nin(
         )
         headers = {"Authorization": f"Bearer {token}"}
 
-        handler = logging.StreamHandler()
-        handler.setFormatter(JsonFormatter())
         records_rendered: list[str] = []
 
         class _CaptureHandler(logging.Handler):
@@ -84,6 +81,7 @@ def test_kyc_responses_and_logs_contain_zero_plaintext_bvn_or_nin(
         finally:
             root_logger.removeHandler(capture)
 
+        assert len(records_rendered) > 0
         for rendered in records_rendered:
             assert bvn not in rendered
     finally:

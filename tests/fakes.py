@@ -20,12 +20,12 @@ from paysplit.core.kyc_types import KycStatus, StepStatus, derive_overall_status
 class FakeVerificationAdapter:
     """Deterministic in-memory VerificationProvider for unit and integration tests."""
 
-    provider_name: str = "dojah"
+    provider_name: str = "didit"
 
     def __init__(
         self,
         *,
-        webhook_secret: str = "test-dojah-webhook-secret",
+        webhook_secret: str = "test-didit-webhook-secret",
         require_code: bool = False,
         valid_code: str = "123456",
     ) -> None:
@@ -134,35 +134,47 @@ class FakeVerificationAdapter:
         *,
         payload: dict[str, Any],
     ) -> VerificationWebhookEvent:
-        raw_status = str(payload.get("status", "pending_review")).lower()
-        provider_ref = str(payload.get("reference_id", ""))
-        event_key = str(payload.get("event_id", f"evt_{provider_ref}_{raw_status}"))
+        raw_status = str(payload.get("status") or "pending_review").lower()
+        provider_ref = str(payload.get("reference_id") or "")
+        event_key = str(payload.get("event_id") or f"evt_{provider_ref}_{raw_status}")
         if raw_status == "approved":
             return VerificationWebhookEvent(
                 provider=self.provider_name,
                 event_key=event_key,
-                event_type=str(payload.get("event", "kyc.approved")),
+                event_type=str(payload.get("event") or "kyc.approved"),
                 provider_reference=provider_ref,
                 identity_status=StepStatus.PASSED.value,
                 liveness_status=StepStatus.PASSED.value,
                 overall_status=KycStatus.APPROVED,
                 raw_status=raw_status,
             )
-        if raw_status == "rejected":
+        if raw_status in {"rejected", "failed", "declined"}:
             return VerificationWebhookEvent(
                 provider=self.provider_name,
                 event_key=event_key,
-                event_type=str(payload.get("event", "kyc.rejected")),
+                event_type=str(payload.get("event") or "kyc.rejected"),
                 provider_reference=provider_ref,
                 liveness_status=StepStatus.FAILED.value,
                 overall_status=KycStatus.REJECTED,
                 raw_status=raw_status,
-                failure_reason=str(payload.get("failure_reason", "Liveness failed.")),
+                failure_reason=str(payload.get("failure_reason") or "Liveness failed."),
+            )
+        if raw_status in {"reverification_required", "expired"}:
+            return VerificationWebhookEvent(
+                provider=self.provider_name,
+                event_key=event_key,
+                event_type=str(payload.get("event") or "kyc.reverification_required"),
+                provider_reference=provider_ref,
+                overall_status=KycStatus.REVERIFICATION_REQUIRED,
+                raw_status=raw_status,
+                failure_reason=str(
+                    payload.get("failure_reason") or "Reverification required."
+                ),
             )
         return VerificationWebhookEvent(
             provider=self.provider_name,
             event_key=event_key,
-            event_type=str(payload.get("event", "kyc.pending_review")),
+            event_type=str(payload.get("event") or "kyc.pending_review"),
             provider_reference=provider_ref,
             liveness_status=StepStatus.PENDING_REVIEW.value,
             overall_status=KycStatus.PENDING_REVIEW,

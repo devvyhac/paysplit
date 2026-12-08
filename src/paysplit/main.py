@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from paysplit.adapters.email.brevo import BrevoEmailProvider
-from paysplit.adapters.verification.dojah import DojahVerificationAdapter
+from paysplit.adapters.verification.didit import DiditVerificationAdapter
 from paysplit.adapters.verification.router import VerificationRouter
 from paysplit.common.config import Settings, get_settings
 from paysplit.common.db import create_db_engine, create_session_factory
@@ -76,14 +76,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.rate_limiter = InMemoryRateLimiter()
-    dojah_adapter = DojahVerificationAdapter(
-        app_id=resolved_settings.DOJAH_APP_ID,
-        api_key=resolved_settings.DOJAH_API_KEY,
-        webhook_secret=resolved_settings.DOJAH_WEBHOOK_SECRET,
-        base_url=resolved_settings.DOJAH_BASE_URL,
-        timeout_seconds=resolved_settings.DOJAH_TIMEOUT_SECONDS,
+    didit_adapter = DiditVerificationAdapter(
+        api_key=resolved_settings.DIDIT_API_KEY,
+        webhook_secret=resolved_settings.DIDIT_WEBHOOK_SECRET,
+        base_url=resolved_settings.DIDIT_BASE_URL,
+        workflow_id=resolved_settings.DIDIT_WORKFLOW_ID,
+        timeout_seconds=resolved_settings.DIDIT_TIMEOUT_SECONDS,
     )
-    app.state.verification_router = VerificationRouter({"NG": dojah_adapter})
+    app.state.verification_router = VerificationRouter({"NG": didit_adapter})
 
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(

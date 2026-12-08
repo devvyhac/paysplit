@@ -38,6 +38,13 @@ class UpdateMeRequest(BaseRequest):
     first_name: str | None = Field(default=None, min_length=1, max_length=100)
     last_name: str | None = Field(default=None, min_length=1, max_length=100)
 
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def _reject_blank_name(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must not be blank")
+        return value.strip() if value is not None else None
+
 
 class UpsertProfileRequest(BaseRequest):
     """Create or update country and phone profile with E.164 normalization."""

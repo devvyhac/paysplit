@@ -110,6 +110,8 @@ def mask_identifier(value: str, *, visible_digits: int = 4) -> str:
     """Mask an identifier leaving only the trailing `visible_digits` exposed."""
     if not value:
         return ""
+    if visible_digits <= 0:
+        return "*" * len(value)
     if len(value) <= visible_digits:
         return "*" * len(value)
     return ("*" * (len(value) - visible_digits)) + value[-visible_digits:]

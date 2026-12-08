@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from paysplit.common.errors import ConflictError
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.models import User
 from paysplit.modules.users.models import UserProfile
@@ -85,11 +87,18 @@ def upsert_profile(
             expected_salary_day=payload.expected_salary_day,
         )
         session.add(profile)
-        session.flush()
+        try:
+            session.flush()
+        except IntegrityError as exc:
+            session.rollback()
+            raise ConflictError(
+                code="PROFILE_CONFLICT",
+                message="Profile already exists for this user.",
+            ) from exc
     else:
         profile.country = payload.country
         profile.phone = payload.phone
-        if payload.expected_salary_day is not None:
+        if "expected_salary_day" in payload.model_fields_set:
             profile.expected_salary_day = payload.expected_salary_day
 
     audit_service.record(

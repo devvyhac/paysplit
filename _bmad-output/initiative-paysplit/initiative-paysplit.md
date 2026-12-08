@@ -67,7 +67,7 @@ Verified salaried employees configure priority split rules and receive automated
 
 ## Done when
 
-- All P0 and targeted P1 flows run live on a free-tier URL against real sandbox providers (`Dojah`, `Paystack`, `Resend`) with `OKR-3` verified via a 3–5 minute end-to-end demo.
+- All P0 and targeted P1 flows run live on a free-tier URL against real sandbox providers (`Didit`, `Paystack`, `Resend`) with `OKR-3` verified via a 3–5 minute end-to-end demo.
 - Real-Postgres `pytest` suite (including concurrency, property-based split/ledger tests, and webhook replay) passes with zero negative balances, zero duplicate payouts, and zero reconciliation mismatches (`OKR-1`, `OKR-2`, `INV-1`–`INV-12`).
 - Automated route-enumeration and cross-user IDOR security tests pass with encrypted PII, masked responses, raw-body webhook signatures, and append-only audit logs (`OKR-4`, `INV-8`, `INV-14`).
 - `ruff` and `mypy` (strict on `core/`) pass cleanly in CI (`OKR-4`, `INV-13`).
@@ -79,7 +79,7 @@ Verified salaried employees configure priority split rules and receive automated
 - Non-goal: Non-salary incoming payment types, manual external funding of Wallets, or direct external withdrawals from Wallets.
 - Non-goal: Sender-specific or minimum-incoming-amount split conditions, weekly/arbitrary schedules, or auto-sweeping unallocated remainder.
 - Non-goal: Investment, lending, credit products, or any web, mobile, or admin frontend UI code.
-- Touch point: `VerificationProvider` (Dojah sandbox) — Nigeria BVN/NIN + liveness & webhooks; owner: `epic-identity-onboarding-kyc`.
+- Touch point: `VerificationProvider` (Didit sandbox) — Nigeria BVN/NIN + liveness & webhooks; owner: `epic-identity-onboarding-kyc`.
 - Touch point: `PaymentProvider` (Paystack test mode) — virtual collection accounts, bank resolution, transfers, webhooks, pay-in simulation; owner: `epic-salary-collection-ledger` (transfers consumed by `epic-split-execution-disbursements`).
 - Touch point: `EmailProvider` (Resend free tier) — verification, password reset, and lifecycle transactional emails; owner: `epic-identity-onboarding-kyc` (port foundation), extended by `epic-visibility-statements-notifications`.
 - Touch point: `Sentry` (free tier) & `Render` / `Neon` (free tier) — error tracking, hosting, and managed PostgreSQL; owner: `epic-identity-onboarding-kyc` (baseline), finalized in `epic-admin-portal-test-payins`.
@@ -94,7 +94,8 @@ Verified salaried employees configure priority split rules and receive automated
 
 - Decision: 2026-12-07 — Adopted `prd-paysplit.md` `E01`–`E06` as the initiative's six epics and mapped Master Spec `E0`–`E13` into them per `arch-spine-paysplit.md` Capability map, folding `E0` (setup), `E12` (security/observability), and `E13` (docs/deployment) into the owning journey epics.
 - Decision: 2026-12-07 — Resolved `prd-paysplit.md` Epic map `*TBD*` OKR placeholders for `E02`–`E06` using the PRD `Capabilities Matrix` and `OKRs` table (`OKR-1`: E02, E04; `OKR-2`: E02, E04; `OKR-3`–`OKR-5`: E01–E06).
-- Source conflict: `prd-paysplit.md` (`OQ-1`) leaves sandbox providers and free-tier host open, whereas `arch-spine-paysplit.md` commits to Paystack (test mode), Dojah (sandbox), Resend (free tier), Sentry (free tier), Render, and Neon.
+- Decision: 2026-12-08 — Switched `VerificationProvider` sandbox from Dojah to Didit (`https://verification.didit.me`) because Dojah's 24-hour account review window threatens the 3-day project deadline, whereas Didit's test sandbox is immediately available upon account creation.
+- Source conflict: `prd-paysplit.md` (`OQ-1`) leaves sandbox providers and free-tier host open, whereas `arch-spine-paysplit.md` commits to Paystack (test mode), Didit (sandbox), Resend (free tier), Sentry (free tier), Render, and Neon.
 - Source conflict: Master Spec `E1-S2` (in `E01`) depends on `E9-S1` (`EmailProvider`, mapped to `E05` in Master Spec and `arch-spine-paysplit.md` Contract index), and `E02` pay-in dispatch uses `jobs` (`E11-S1`, mapped to `E04`). Resolved provisionally by placing `EmailProvider` port + minimal sender in `E01` (extended by `E05` outbox/templates) and `jobs` table/enqueue baseline in `E02` (extended by `E04` worker sweeps).
 - Assumption: Equal-priority split rules break ties by `created_at` ascending (`OQ-3`, Master Spec Section 8.1).
 - Open question: Confirm Paystack test mode support for Wallet-to-salary internal movement (`OQ-2`, P1; owner: Backend Engineer before `E03`/`E04`).

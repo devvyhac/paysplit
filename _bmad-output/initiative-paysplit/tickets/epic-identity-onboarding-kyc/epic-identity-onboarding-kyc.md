@@ -21,6 +21,7 @@ companions:
   - _bmad-output/initiative-paysplit/prd-paysplit/prd-paysplit.md
   - _bmad-output/initiative-paysplit/arch-spine-paysplit/arch-spine-paysplit.md
 after: []
+status: done
 refined: true
 risk: high
 ---
@@ -33,7 +34,7 @@ Delivers the runnable project baseline, registration, email verification, rotati
 
 ## Outcome
 
-Unverified customers register, verify email, and complete Dojah sandbox KYC so `assert_can_disburse` unlocks financial actions while blocking unauthorized or unverified access (`OKR-3`, `OKR-4`).
+Unverified customers register, verify email, and complete Didit sandbox KYC so `assert_can_disburse` unlocks financial actions while blocking unauthorized or unverified access (`OKR-3`, `OKR-4`).
 
 ## OKRs
 
@@ -55,8 +56,8 @@ Unverified customers register, verify email, and complete Dojah sandbox KYC so `
 - **E01-REQ-02 — Rotating sessions & password reset:** WHEN a user verifies email, logs in, refreshes, or resets password, the auth service shall rotate hashed refresh tokens and audit the event.
 - **E01-REQ-03 — Route protection & rate limits:** IF an unauthenticated or rate-limited caller hits auth or protected routes, THEN the API shall enforce route dependencies or return `429` with `Retry-After`.
 - **E01-REQ-04 — Profile & phone setup:** WHEN an email-verified user submits country and phone, the profile service shall validate country-specific phone format and persist `user_profiles`.
-- **E01-REQ-05 (OKR-3) — Dojah KYC identity & liveness:** WHEN a verified user submits `BVN` or `NIN` and liveness via `VerificationProvider`, the KYC service shall encrypt identifiers and mask API responses.
-- **E01-REQ-06 — KYC webhook & status mapping:** WHEN Dojah delivers a signed webhook or status poll, the KYC service shall record `kyc_events` and approve only after identity and liveness pass.
+- **E01-REQ-05 (OKR-3) — Didit KYC identity & liveness:** WHEN a verified user submits `BVN` or `NIN` and liveness via `VerificationProvider`, the KYC service shall encrypt identifiers and mask API responses.
+- **E01-REQ-06 — KYC webhook & status mapping:** WHEN Didit delivers a signed webhook or status poll, the KYC service shall record `kyc_events` and approve only after identity and liveness pass.
 - **E01-REQ-07 — Backend eligibility gating:** WHILE a user's KYC status is not `approved`, `assert_can_disburse` shall reject restricted financial actions with `403` and enforce seeded `transaction_limits`.
 - **E01-REQ-08 (OKR-5) — Onboarding resumption:** WHEN a client queries `GET /kyc/status`, the KYC service shall return the current step and next action for resumption.
 - **E01-REQ-09 — Security & IDOR isolation:** PaySplit shall enforce Pydantic `extra="forbid"` validation, security headers, CORS allow-list, and cross-user IDOR isolation on every customer route.
@@ -67,19 +68,19 @@ Unverified customers register, verify email, and complete Dojah sandbox KYC so `
 | Story | Chunky Vertical Slice | Requirements Covered | Binding Invariants | OKRs Moved |
 | --- | --- | --- | --- | --- |
 | **S1** | Project baseline, rotating JWT auth, email verification, password reset & security tests | E01-REQ-01, E01-REQ-02, E01-REQ-03, E01-REQ-09, E01-REQ-10 | INV-13, INV-14 | OKR-3, OKR-4, OKR-5 |
-| **S2** | Profile setup, Dojah BVN/NIN + liveness KYC, signed webhook & `assert_can_disburse` gating | E01-REQ-04, E01-REQ-05, E01-REQ-06, E01-REQ-07, E01-REQ-08, E01-REQ-10 | INV-8, INV-13, INV-14 | OKR-3, OKR-4, OKR-5 |
+| **S2** | Profile setup, Didit BVN/NIN + liveness KYC, signed webhook & `assert_can_disburse` gating | E01-REQ-04, E01-REQ-05, E01-REQ-06, E01-REQ-07, E01-REQ-08, E01-REQ-10 | INV-8, INV-13, INV-14 | OKR-3, OKR-4, OKR-5 |
 
 ## Done when
 
 - `uv run pytest` passes against real PostgreSQL with green `ruff` and `mypy` CI checks (`OKR-4`, `INV-13`).
 - Route-enumeration and cross-user IDOR tests confirm zero unprotected non-public routes and zero PII leaks (`OKR-4`, `INV-14`).
-- Real Dojah sandbox KYC (`BVN`/`NIN` + liveness) transitions a test user to `approved` and `assert_can_disburse` gates unverified actions (`OKR-3`, `INV-8`).
+- Real Didit sandbox KYC (`BVN`/`NIN` + liveness) transitions a test user to `approved` and `assert_can_disburse` gates unverified actions (`OKR-3`, `INV-8`).
 
 ## Boundaries
 
 - Non-goal: TOTP MFA (`E1-S7`, P2) and international KYC adapter (`E2-S8`, P2) unless P0+P1 finish early.
 - Non-goal: Ledger postings, virtual collection accounts, or split rules (owned by `E02` and `E03`).
-- Touch point: `VerificationProvider` (Dojah sandbox) — identity + liveness + signed webhooks; owner: `epic-identity-onboarding-kyc`.
+- Touch point: `VerificationProvider` (Didit sandbox) — identity + liveness + signed webhooks; owner: `epic-identity-onboarding-kyc`.
 - Touch point: `EmailProvider` (Resend free tier) — port foundation for verification/reset emails; extended by `epic-visibility-statements-notifications`.
 
 ## References

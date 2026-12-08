@@ -75,9 +75,10 @@ def derive_next_action(
         return "restart_kyc"
     if identity_status == StepStatus.PASSED and liveness_status == StepStatus.NOT_STARTED:
         return "submit_liveness"
-    if overall_status == KycStatus.PENDING_REVIEW or liveness_status in {
-        StepStatus.PENDING,
-        StepStatus.PENDING_REVIEW,
-    }:
+    if (
+        overall_status == KycStatus.PENDING_REVIEW
+        or identity_status == StepStatus.PENDING
+        or liveness_status in {StepStatus.PENDING, StepStatus.PENDING_REVIEW}
+    ):
         return "await_verification"
     return "submit_liveness"

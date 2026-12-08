@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import threading
 import time
 import uuid
@@ -270,7 +271,17 @@ def _process_kyc_notification_job(
                 session.commit()
         return
 
-    user_id = uuid.UUID(str(user_id_raw))
+    try:
+        user_id = uuid.UUID(str(user_id_raw))
+    except ValueError:
+        with session_factory() as session:
+            db_job = session.get(Job, job.id)
+            if db_job is not None:
+                db_job.status = "dead_letter"
+                db_job.locked_at = None
+                db_job.last_error = "Invalid user_id in kyc_notification payload"
+                session.commit()
+        return
     with session_factory() as session:
         user = session.get(User, user_id)
         if user is None:
@@ -284,12 +295,14 @@ def _process_kyc_notification_job(
         to_email = user.email
         first_name = user.first_name
 
+    safe_first_name = html.escape(first_name)
+    safe_status = html.escape(overall_status)
     message = EmailMessage(
         to=to_email,
         subject=f"PaySplit KYC Verification Update: {overall_status}",
         html=(
-            f"<p>Hi {first_name}, your KYC verification status is now "
-            f"<strong>{overall_status}</strong>.</p>"
+            f"<p>Hi {safe_first_name}, your KYC verification status is now "
+            f"<strong>{safe_status}</strong>.</p>"
         ),
         text=f"Hi {first_name}, your KYC verification status is now {overall_status}.",
         idempotency_key=job.idempotency_key,

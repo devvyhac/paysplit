@@ -54,9 +54,8 @@ def make_test_settings(**overrides: Any) -> Settings:
         "DATABASE_URL": _resolve_test_db_url(),
         "JWT_SECRET": "test-jwt-secret-key-at-least-32-bytes-01",
         "PII_ENCRYPTION_KEY": TEST_FERNET_KEY,
-        "DOJAH_APP_ID": "test-dojah-app-id",
-        "DOJAH_API_KEY": "test-dojah-api-key",
-        "DOJAH_WEBHOOK_SECRET": "test-dojah-webhook-secret",
+        "DIDIT_API_KEY": "test-didit-api-key",
+        "DIDIT_WEBHOOK_SECRET": "test-didit-webhook-secret",
         "BREVO_API_KEY": "xkeysib-test-dummy-key-0001",
         "EMAIL_FROM": "PaySplit <noreply@example.com>",
         "CORS_ORIGINS": ["http://localhost:3000"],
@@ -109,26 +108,27 @@ def pg_session_factory(pg_engine) -> Iterator[sessionmaker[Session]]:
             )
         )
     with factory() as session:
-        if session.scalars(select(TransactionLimit).limit(1)).first() is None:
-            session.add_all(
-                [
-                    TransactionLimit(
-                        id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
-                        tier="unverified",
-                        per_transfer_cap_kobo=0,
-                        daily_cap_kobo=0,
-                        monthly_cap_kobo=0,
-                        currency="NGN",
-                    ),
-                    TransactionLimit(
-                        id=uuid.UUID("00000000-0000-0000-0000-000000000002"),
-                        tier="verified",
-                        per_transfer_cap_kobo=50_000_000,
-                        daily_cap_kobo=200_000_000,
-                        monthly_cap_kobo=1_000_000_000,
-                        currency="NGN",
-                    ),
-                ]
-            )
+        existing_tiers = set(session.scalars(select(TransactionLimit.tier)).all())
+        defaults = [
+            TransactionLimit(
+                id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+                tier="unverified",
+                per_transfer_cap_kobo=0,
+                daily_cap_kobo=0,
+                monthly_cap_kobo=0,
+                currency="NGN",
+            ),
+            TransactionLimit(
+                id=uuid.UUID("00000000-0000-0000-0000-000000000002"),
+                tier="verified",
+                per_transfer_cap_kobo=50_000_000,
+                daily_cap_kobo=200_000_000,
+                monthly_cap_kobo=1_000_000_000,
+                currency="NGN",
+            ),
+        ]
+        missing = [limit for limit in defaults if limit.tier not in existing_tiers]
+        if missing:
+            session.add_all(missing)
             session.commit()
     yield factory

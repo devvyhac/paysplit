@@ -9,7 +9,7 @@ class VerificationRouter:
     """Selects a VerificationProvider adapter based on ISO 3166-1 alpha-2 country code.
 
     Extension Point (E2-S8):
-        Nigeria ("NG") is wired to DojahVerificationAdapter in v1.
+        Nigeria ("NG") is wired to DiditVerificationAdapter in v1.
         To support additional countries in v2, implement `VerificationProvider`
         (e.g., SmileID or Sumsub) and register it via `register_adapter(country, adapter)`
         or pass it into `adapters` at startup.

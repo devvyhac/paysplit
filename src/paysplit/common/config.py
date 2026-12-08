@@ -39,12 +39,12 @@ class Settings(BaseSettings):
     FRONTEND_BASE_URL: str = "http://localhost:3000"
     PII_ENCRYPTION_KEY: str = Field(min_length=1)
 
-    # KYC (Dojah Sandbox)
-    DOJAH_APP_ID: str = ""
-    DOJAH_API_KEY: str = ""
-    DOJAH_WEBHOOK_SECRET: str = ""
-    DOJAH_BASE_URL: str = "https://sandbox.dojah.io"
-    DOJAH_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
+    # KYC (Didit Sandbox)
+    DIDIT_API_KEY: str = ""
+    DIDIT_WEBHOOK_SECRET: str = ""
+    DIDIT_BASE_URL: str = "https://verification.didit.me"
+    DIDIT_WORKFLOW_ID: str = ""
+    DIDIT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
 
     # Email (Brevo)
     BREVO_API_KEY: str = Field(min_length=1)

@@ -31,12 +31,14 @@ async def receive_kyc_webhook(
     """Verify raw-body HMAC signature, deduplicate via provider_events, and update KYC state."""
     raw_body = await request.body()
     signature = (
-        request.headers.get("X-Dojah-Signature")
+        request.headers.get("X-Signature-V2")
+        or request.headers.get("X-Signature")
+        or request.headers.get("X-Didit-Signature")
         or request.headers.get("X-Webhook-Signature")
     )
 
     verification_router: VerificationRouter = request.app.state.verification_router
-    provider = verification_router.get_provider_by_name("dojah")
+    provider = verification_router.get_provider_by_name("didit")
     if provider is None:
         raise ServiceUnavailableError(
             code="KYC_PROVIDER_UNAVAILABLE",

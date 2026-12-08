@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from paysplit.adapters.verification.port import (
@@ -47,7 +48,7 @@ def _latest_verification(session: Session, user_id: uuid.UUID) -> KycVerificatio
     stmt = (
         select(KycVerification)
         .where(KycVerification.user_id == user_id)
-        .order_by(KycVerification.created_at.desc())
+        .order_by(KycVerification.created_at.desc(), KycVerification.id.desc())
         .limit(1)
     )
     return session.scalars(stmt).first()
@@ -113,6 +114,15 @@ def start_kyc(
                 code="KYC_ALREADY_APPROVED",
                 message="KYC verification is already approved.",
             )
+        if existing is not None and existing.overall_status in {
+            KycStatus.IN_PROGRESS.value,
+            KycStatus.PENDING_REVIEW.value,
+            KycStatus.ACTION_REQUIRED.value,
+        }:
+            raise ConflictError(
+                code="KYC_IN_PROGRESS",
+                message="A KYC verification is already in progress.",
+            )
         try:
             provider = verification_router.get_provider(profile.country)
         except VerificationError as exc:
@@ -153,7 +163,14 @@ def start_kyc(
             failure_reason=result.failure_reason,
         )
         session.add(ver)
-        session.flush()
+        try:
+            session.flush()
+        except IntegrityError as exc:
+            session.rollback()
+            raise ConflictError(
+                code="KYC_DUPLICATE_REFERENCE",
+                message="A KYC verification with this provider reference already exists.",
+            ) from exc
         session.add(
             KycEvent(
                 verification_id=ver.id,
@@ -219,7 +236,6 @@ def submit_code(
             )
         ver_id = ver.id
         provider_ref = ver.provider_reference
-        liveness_status = ver.liveness_status
         user_id = user.id
         user_role = user.role
 
@@ -239,7 +255,11 @@ def submit_code(
         ).first()
         if ver is None:
             raise NotFoundError(code="KYC_NOT_FOUND", message="No KYC verification found.")
-        if ver.overall_status == KycStatus.APPROVED.value:
+        if ver.overall_status in {
+            KycStatus.APPROVED.value,
+            KycStatus.REJECTED.value,
+            KycStatus.REVERIFICATION_REQUIRED.value,
+        }:
             return _to_status_response(ver)
 
         session.add(
@@ -272,7 +292,7 @@ def submit_code(
         ver.identity_status = code_result.identity_status
         ver.overall_status = derive_overall_status(
             code_result.identity_status,
-            liveness_status,
+            ver.liveness_status,
         ).value
         ver.failure_reason = None
         audit_service.record(
@@ -346,7 +366,11 @@ def start_liveness(
         ).first()
         if ver is None:
             raise NotFoundError(code="KYC_NOT_FOUND", message="No KYC verification found.")
-        if ver.overall_status == KycStatus.APPROVED.value:
+        if ver.overall_status in {
+            KycStatus.APPROVED.value,
+            KycStatus.REJECTED.value,
+            KycStatus.REVERIFICATION_REQUIRED.value,
+        }:
             return _to_status_response(ver)
 
         ver.liveness_status = liveness_result.liveness_status
@@ -405,21 +429,35 @@ def apply_webhook_event(
         return None
 
     if (
-        ver.overall_status == KycStatus.APPROVED.value
+        ver.overall_status in {KycStatus.APPROVED.value, KycStatus.REVERIFICATION_REQUIRED.value}
         and event.overall_status != KycStatus.REVERIFICATION_REQUIRED
     ):
         return ver
 
-    identity_already_passed = ver.identity_status == StepStatus.PASSED.value
     if event.identity_status is not None and (
-        identity_already_passed or event.identity_status != StepStatus.PASSED.value
+        (
+            ver.identity_status == StepStatus.PENDING.value
+            and event.identity_status == StepStatus.PASSED.value
+        )
+        or (
+            ver.identity_status != StepStatus.PASSED.value
+            and event.identity_status != StepStatus.PASSED.value
+        )
+        or event.identity_status == StepStatus.FAILED.value
     ):
         ver.identity_status = event.identity_status
+    elif (
+        event.overall_status == KycStatus.APPROVED
+        and ver.identity_status == StepStatus.PENDING.value
+    ):
+        ver.identity_status = StepStatus.PASSED.value
     if event.liveness_status is not None:
         ver.liveness_status = event.liveness_status
 
     if event.overall_status == KycStatus.REVERIFICATION_REQUIRED:
         new_overall = KycStatus.REVERIFICATION_REQUIRED
+        ver.identity_status = StepStatus.NOT_STARTED.value
+        ver.liveness_status = StepStatus.NOT_STARTED.value
     else:
         new_overall = derive_overall_status(ver.identity_status, ver.liveness_status)
 
@@ -475,6 +513,11 @@ def assert_can_disburse(
     monthly_spent_kobo: int = 0,
 ) -> None:
     """Centralized backend eligibility & tier limit gate (INV-8, E01-REQ-07)."""
+    if amount_kobo <= 0 or daily_spent_kobo < 0 or monthly_spent_kobo < 0:
+        raise BadRequestError(
+            code="INVALID_AMOUNT",
+            message="Disbursement amount must be positive and spent totals non-negative.",
+        )
     action_kind = kind.value if isinstance(kind, RestrictedActionKind) else str(kind)
     if action_kind not in _RESTRICTED_ACTION_KINDS:
         raise BadRequestError(
