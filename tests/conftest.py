@@ -21,6 +21,7 @@ from paysplit.modules.audit import models as _audit_models  # noqa: F401
 from paysplit.modules.auth import models as _auth_models  # noqa: F401
 from paysplit.modules.kyc import models as _kyc_models  # noqa: F401
 from paysplit.modules.kyc.models import TransactionLimit
+from paysplit.modules.ledger import models as _ledger_models  # noqa: F401
 from paysplit.modules.users import models as _users_models  # noqa: F401
 from paysplit.modules.webhooks import models as _webhooks_models  # noqa: F401
 
@@ -102,7 +103,8 @@ def pg_session_factory(pg_engine) -> Iterator[sessionmaker[Session]]:
     with pg_engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE TABLE provider_events, kyc_events, kyc_verifications, "
+                "TRUNCATE TABLE ledger_entries, ledger_transactions, ledger_accounts, "
+                "provider_events, kyc_events, kyc_verifications, "
                 "user_profiles, email_logs, jobs, audit_logs, one_time_tokens, "
                 "refresh_tokens, users RESTART IDENTITY CASCADE"
             )
