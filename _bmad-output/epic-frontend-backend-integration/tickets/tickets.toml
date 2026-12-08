@@ -33,3 +33,12 @@ description = "Users can see a salary balance backed by the ledger after a confi
 covers = ["REQ-04"]
 after = [3]
 refine = true
+
+[[entry]]
+id = 5
+type = "story"
+title = "Connect wallets and beneficiaries CRUD with Paystack bank resolution"
+description = "Users can create, edit, and archive Wallets backed by ledger accounts, list supported banks, resolve account names via Paystack, and manage masked Beneficiaries."
+covers = ["REQ-05"]
+after = [1]
+refine = true

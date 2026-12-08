@@ -17,6 +17,7 @@ A user can sign in, complete verification, and retrieve a real salary collection
 - **REQ-02 — Profile and identity.** Connect profile and resumable KYC to backend state. Source: backend story 1.2.
 - **REQ-03 — Collection account.** Connect provisioning and bank details to the salary account API. Source: backend story 2.2.
 - **REQ-04 — Balance.** Verify exact ledger-backed salary balances in the frontend after a sandbox pay-in. Sources: backend story 2.1 and planned backend story 5.1.
+- **REQ-05 — Wallets and beneficiaries.** Connect wallet CRUD (with ledger-derived balances and archive guards), Paystack bank listing/account resolution, and masked beneficiary CRUD to the backend. Source: backend story 3.1.
 
 ## Done when
 
