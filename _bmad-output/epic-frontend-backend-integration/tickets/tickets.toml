@@ -1,0 +1,35 @@
+﻿[[entry]]
+id = 1
+type = "story"
+title = "Connect registration and sessions to the backend"
+description = "Users can register, verify their email, sign in, recover access, and sign out through the existing frontend."
+covers = ["REQ-01"]
+after = []
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Connect profile and Didit identity verification"
+description = "Signed-in users can save their profile and resume identity verification using the backend’s next action."
+covers = ["REQ-02"]
+after = [1]
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Connect salary collection account setup"
+description = "Eligible users can request their Paystack-backed salary collection account and retrieve its employer payment details."
+covers = ["REQ-03"]
+after = [2]
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Verify ledger-backed salary balance in the frontend"
+description = "Users can see a salary balance backed by the ledger after a confirmed pay-in. The backend ledger remains the source of truth."
+covers = ["REQ-04"]
+after = [3]
+refine = true
