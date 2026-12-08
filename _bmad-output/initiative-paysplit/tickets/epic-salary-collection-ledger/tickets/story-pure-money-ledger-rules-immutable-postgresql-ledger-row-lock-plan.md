@@ -3,7 +3,7 @@ title: 'Pure Money/ledger_rules, immutable PostgreSQL ledger, row locks & revers
 type: feature
 ticket: '1'
 created: '2026-12-08'
-status: built
+status: done
 baseline_revision: '22dc0fdb8105ed194abbec61ba7f1b94c331bbd7'
 route: full
 route_source: auto
