@@ -55,6 +55,26 @@ class PayInWebhookEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class BankInfo:
+    """Normalized supported bank entry returned by a payment provider."""
+
+    name: str
+    code: str
+    slug: str
+    currency: str = "NGN"
+    active: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedAccountResult:
+    """Normalized bank account resolution result."""
+
+    account_number: str
+    account_name: str
+    bank_code: str
+
+
+@dataclass(frozen=True, slots=True)
 class SimulatedPayInEvent:
     """Signed sandbox pay-in webhook payload ready for delivery to /webhooks/payments."""
 
@@ -108,4 +128,21 @@ class PaymentProvider(Protocol):
         reference: str | None = None,
     ) -> SimulatedPayInEvent:
         """Build a signed sandbox pay-in webhook event for non-production environments."""
+        ...
+
+    def list_banks(
+        self,
+        *,
+        country: str = "nigeria",
+    ) -> list[BankInfo]:
+        """List active supported banks for the given country."""
+        ...
+
+    def resolve_account(
+        self,
+        *,
+        account_number: str,
+        bank_code: str,
+    ) -> ResolvedAccountResult:
+        """Resolve a bank account number + bank code to the verified account holder name."""
         ...

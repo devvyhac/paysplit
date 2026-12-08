@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import threading
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -12,8 +14,10 @@ from typing import Any
 import httpx
 
 from paysplit.adapters.payment.port import (
+    BankInfo,
     PayInWebhookEvent,
     PaymentProviderError,
+    ResolvedAccountResult,
     SimulatedPayInEvent,
     VirtualAccountResult,
 )
@@ -22,6 +26,7 @@ from paysplit.common.logging import get_logger
 logger = get_logger(__name__)
 
 _PAY_IN_CHANNELS = frozenset({"dedicated_nuban", "bank_transfer", ""})
+_BANK_CACHE_TTL_SECONDS = 15 * 60.0
 
 
 def _parse_iso_datetime(value: Any) -> datetime:
@@ -60,6 +65,13 @@ class PaystackPaymentAdapter:
         self._preferred_bank = preferred_bank
         self._app_env = app_env
         self._client = client
+        self._bank_cache: dict[str, tuple[float, list[BankInfo]]] = {}
+        self._bank_cache_lock = threading.Lock()
+
+    def clear_bank_cache(self) -> None:
+        """Clear the in-memory bank list TTL cache."""
+        with self._bank_cache_lock:
+            self._bank_cache.clear()
 
     def _headers(self) -> dict[str, str]:
         if not self._secret_key:
@@ -83,6 +95,10 @@ class PaystackPaymentAdapter:
         path: str,
         *,
         json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        invalid_client_statuses: frozenset[int] = frozenset(),
+        invalid_client_code: str = "PAYMENT_PROVIDER_ERROR",
+        invalid_client_message: str = "Payment provider rejected the request.",
     ) -> dict[str, Any]:
         url = f"{self._base_url}{path}"
         headers = self._headers()
@@ -93,6 +109,7 @@ class PaystackPaymentAdapter:
                     url,
                     headers=headers,
                     json=json_body,
+                    params=params,
                     timeout=self._timeout,
                 )
             else:
@@ -102,6 +119,7 @@ class PaystackPaymentAdapter:
                         url,
                         headers=headers,
                         json=json_body,
+                        params=params,
                     )
         except httpx.TimeoutException as exc:
             logger.warning("Paystack request timed out for %s %s", method, path)
@@ -132,6 +150,13 @@ class PaystackPaymentAdapter:
                 status_code=502,
                 retryable=True,
             )
+        if resp.status_code in invalid_client_statuses:
+            raise PaymentProviderError(
+                code=invalid_client_code,
+                message=invalid_client_message,
+                status_code=400,
+                retryable=False,
+            )
         if resp.status_code >= 400:
             raise PaymentProviderError(
                 code="PAYMENT_PROVIDER_ERROR",
@@ -151,6 +176,13 @@ class PaystackPaymentAdapter:
             ) from exc
 
         if not isinstance(data, dict) or data.get("status") is False:
+            if invalid_client_statuses:
+                raise PaymentProviderError(
+                    code=invalid_client_code,
+                    message=invalid_client_message,
+                    status_code=400,
+                    retryable=False,
+                )
             raise PaymentProviderError(
                 code="PAYMENT_PROVIDER_ERROR",
                 message="Payment provider returned an unsuccessful response.",
@@ -404,4 +436,111 @@ class PaystackPaymentAdapter:
             raw_body=raw_body,
             payload=payload,
             signature=signature,
+        )
+
+    def list_banks(
+        self,
+        *,
+        country: str = "nigeria",
+    ) -> list[BankInfo]:
+        """List active supported banks with a 15-minute in-memory TTL cache."""
+        normalized_country = country.strip().lower() or "nigeria"
+        now = time.monotonic()
+        with self._bank_cache_lock:
+            cached = self._bank_cache.get(normalized_country)
+            if cached is not None and cached[0] > now:
+                return list(cached[1])
+
+        resp = self._request(
+            "GET",
+            "/bank",
+            params={"country": normalized_country, "use_cursor": "false"},
+        )
+        raw_banks = resp.get("data")
+        if not isinstance(raw_banks, list):
+            raise PaymentProviderError(
+                code="PAYMENT_PROVIDER_ERROR",
+                message="Paystack bank list response was malformed.",
+                status_code=502,
+                retryable=True,
+            )
+
+        banks: list[BankInfo] = []
+        for item in raw_banks:
+            if not isinstance(item, dict):
+                continue
+            active = bool(item.get("active", True))
+            if not active:
+                continue
+            name = str(item.get("name") or "").strip()
+            code = str(item.get("code") or "").strip()
+            if not name or not code:
+                continue
+            slug = str(item.get("slug") or code).strip()
+            currency = str(item.get("currency") or "NGN").strip().upper() or "NGN"
+            banks.append(
+                BankInfo(
+                    name=name,
+                    code=code,
+                    slug=slug,
+                    currency=currency,
+                    active=True,
+                )
+            )
+
+        with self._bank_cache_lock:
+            self._bank_cache[normalized_country] = (
+                time.monotonic() + _BANK_CACHE_TTL_SECONDS,
+                list(banks),
+            )
+        return banks
+
+    def resolve_account(
+        self,
+        *,
+        account_number: str,
+        bank_code: str,
+    ) -> ResolvedAccountResult:
+        """Resolve a Nigerian bank account number via Paystack GET /bank/resolve."""
+        clean_account = account_number.strip()
+        clean_bank = bank_code.strip()
+        if not clean_account or not clean_bank:
+            raise PaymentProviderError(
+                code="INVALID_BANK_ACCOUNT",
+                message="Account number and bank code are required.",
+                status_code=400,
+                retryable=False,
+            )
+
+        resp = self._request(
+            "GET",
+            "/bank/resolve",
+            params={"account_number": clean_account, "bank_code": clean_bank},
+            invalid_client_statuses=frozenset({400, 404, 422}),
+            invalid_client_code="INVALID_BANK_ACCOUNT",
+            invalid_client_message="Could not resolve bank account details.",
+        )
+        data = resp.get("data")
+        if not isinstance(data, dict):
+            raise PaymentProviderError(
+                code="PAYMENT_PROVIDER_ERROR",
+                message="Paystack account resolution response was malformed.",
+                status_code=502,
+                retryable=True,
+            )
+
+        account_name = str(data.get("account_name") or "").strip()
+        resolved_number = str(data.get("account_number") or clean_account).strip()
+        if not account_name:
+            raise PaymentProviderError(
+                code="INVALID_BANK_ACCOUNT",
+                message="Could not resolve bank account name.",
+                status_code=400,
+                retryable=False,
+            )
+
+        return ResolvedAccountResult(
+            account_number=resolved_number,
+            account_name=account_name,
+            bank_code=clean_bank,
         )

@@ -24,9 +24,11 @@ from paysplit.common.rate_limit import InMemoryRateLimiter
 from paysplit.modules.auth.dependencies import public_route
 from paysplit.modules.auth.router import admin_router
 from paysplit.modules.auth.router import router as auth_router
+from paysplit.modules.beneficiaries.router import banks_router, beneficiaries_router
 from paysplit.modules.collection_accounts.router import router as collection_accounts_router
 from paysplit.modules.kyc.router import router as kyc_router
 from paysplit.modules.users.router import router as users_router
+from paysplit.modules.wallets.router import router as wallets_router
 from paysplit.modules.webhooks.router import router as webhooks_router
 from paysplit.worker import run_forever
 
@@ -129,6 +131,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(users_router, prefix="/api/v1")
     app.include_router(kyc_router, prefix="/api/v1")
     app.include_router(collection_accounts_router, prefix="/api/v1")
+    app.include_router(wallets_router, prefix="/api/v1")
+    app.include_router(banks_router, prefix="/api/v1")
+    app.include_router(beneficiaries_router, prefix="/api/v1")
     app.include_router(webhooks_router, prefix="/api/v1")
 
     return app

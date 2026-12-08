@@ -11,8 +11,10 @@ from typing import Any
 
 from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
 from paysplit.adapters.payment.port import (
+    BankInfo,
     PayInWebhookEvent,
     PaymentProviderError,
+    ResolvedAccountResult,
     SimulatedPayInEvent,
     VirtualAccountResult,
 )
@@ -201,10 +203,16 @@ class FakePaymentProvider:
         *,
         webhook_secret: str = "test-paystack-webhook-secret",
         fail_on_create: bool = False,
+        fail_on_banks: bool = False,
+        fail_on_resolve: bool = False,
+        invalid_accounts: set[str] | None = None,
         app_env: str = "test",
     ) -> None:
         self.webhook_secret = webhook_secret
         self.fail_on_create = fail_on_create
+        self.fail_on_banks = fail_on_banks
+        self.fail_on_resolve = fail_on_resolve
+        self.invalid_accounts = invalid_accounts or {"0000000000"}
         self.calls: list[str] = []
         self._delegate = PaystackPaymentAdapter(
             secret_key=webhook_secret,
@@ -272,6 +280,52 @@ class FakePaymentProvider:
             amount_kobo=amount_kobo,
             currency=currency,
             reference=reference,
+        )
+
+    def list_banks(
+        self,
+        *,
+        country: str = "nigeria",
+    ) -> list[BankInfo]:
+        self.calls.append("list_banks")
+        if self.fail_on_banks:
+            raise PaymentProviderError(
+                code="PAYMENT_PROVIDER_ERROR",
+                message="Simulated Paystack bank list outage.",
+                status_code=502,
+                retryable=True,
+            )
+        return [
+            BankInfo(name="Access Bank", code="044", slug="access-bank", currency="NGN"),
+            BankInfo(name="Guaranty Trust Bank", code="058", slug="gtbank", currency="NGN"),
+            BankInfo(name="Wema Bank", code="035", slug="wema-bank", currency="NGN"),
+        ]
+
+    def resolve_account(
+        self,
+        *,
+        account_number: str,
+        bank_code: str,
+    ) -> ResolvedAccountResult:
+        self.calls.append("resolve_account")
+        if self.fail_on_resolve:
+            raise PaymentProviderError(
+                code="PAYMENT_PROVIDER_ERROR",
+                message="Simulated Paystack resolve outage.",
+                status_code=502,
+                retryable=True,
+            )
+        if account_number in self.invalid_accounts or bank_code == "999":
+            raise PaymentProviderError(
+                code="INVALID_BANK_ACCOUNT",
+                message="Could not resolve bank account details.",
+                status_code=400,
+                retryable=False,
+            )
+        return ResolvedAccountResult(
+            account_number=account_number,
+            account_name=f"VERIFIED HOLDER {account_number[-4:]}",
+            bank_code=bank_code,
         )
 
     def build_raw_webhook(

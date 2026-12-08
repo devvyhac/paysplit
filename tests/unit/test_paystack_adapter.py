@@ -198,3 +198,97 @@ def test_simulate_pay_in_builds_signed_payload_and_blocks_production() -> None:
     with pytest.raises(PaymentProviderError) as exc_info:
         prod_adapter.simulate_pay_in(account_number="1234567890", amount_kobo=500_000)
     assert exc_info.value.code == "SIMULATION_FORBIDDEN"
+
+
+def test_list_banks_caches_for_15_minutes_and_clears() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(
+            200,
+            json={
+                "status": True,
+                "data": [
+                    {
+                        "name": "Access Bank",
+                        "code": "044",
+                        "slug": "access-bank",
+                        "currency": "NGN",
+                        "active": True,
+                    },
+                    {
+                        "name": "Old Bank",
+                        "code": "998",
+                        "slug": "old-bank",
+                        "currency": "NGN",
+                        "active": False,
+                    },
+                ],
+            },
+        )
+
+    adapter = _make_adapter(handler=handler)
+    first = adapter.list_banks(country="nigeria")
+    second = adapter.list_banks(country="nigeria")
+    assert len(calls) == 1
+    assert len(first) == 1
+    assert first[0].code == "044"
+    assert second == first
+
+    adapter.clear_bank_cache()
+    third = adapter.list_banks(country="nigeria")
+    assert len(calls) == 2
+    assert third == first
+
+
+def test_list_banks_maps_outage_to_retryable_502() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"status": False})
+
+    adapter = _make_adapter(handler=handler)
+    with pytest.raises(PaymentProviderError) as exc_info:
+        adapter.list_banks()
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.code == "PAYMENT_PROVIDER_ERROR"
+    assert exc_info.value.retryable is True
+
+
+def test_resolve_account_success_and_error_mapping() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        acct = request.url.params.get("account_number")
+        if acct == "0123456789":
+            return httpx.Response(
+                200,
+                json={
+                    "status": True,
+                    "data": {
+                        "account_number": "0123456789",
+                        "account_name": "ADA OKAFOR",
+                    },
+                },
+            )
+        if acct == "0000000000":
+            return httpx.Response(
+                422,
+                json={"status": False, "message": "Could not resolve account name"},
+            )
+        return httpx.Response(502, json={"status": False})
+
+    adapter = _make_adapter(handler=handler)
+    resolved = adapter.resolve_account(account_number="0123456789", bank_code="058")
+    assert resolved.account_number == "0123456789"
+    assert resolved.account_name == "ADA OKAFOR"
+    assert resolved.bank_code == "058"
+
+    with pytest.raises(PaymentProviderError) as invalid_exc:
+        adapter.resolve_account(account_number="0000000000", bank_code="058")
+    assert invalid_exc.value.status_code == 400
+    assert invalid_exc.value.code == "INVALID_BANK_ACCOUNT"
+    assert invalid_exc.value.retryable is False
+
+    with pytest.raises(PaymentProviderError) as outage_exc:
+        adapter.resolve_account(account_number="1111111111", bank_code="058")
+    assert outage_exc.value.status_code == 502
+    assert outage_exc.value.code == "PAYMENT_PROVIDER_ERROR"
+    assert outage_exc.value.retryable is True

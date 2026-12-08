@@ -19,12 +19,14 @@ from paysplit.common.config import Settings
 from paysplit.common.db import Base, create_session_factory
 from paysplit.modules.audit import models as _audit_models  # noqa: F401
 from paysplit.modules.auth import models as _auth_models  # noqa: F401
+from paysplit.modules.beneficiaries import models as _beneficiaries_models  # noqa: F401
 from paysplit.modules.collection_accounts import models as _collection_models  # noqa: F401
 from paysplit.modules.kyc import models as _kyc_models  # noqa: F401
 from paysplit.modules.kyc.models import TransactionLimit
 from paysplit.modules.ledger import models as _ledger_models  # noqa: F401
 from paysplit.modules.salary import models as _salary_models  # noqa: F401
 from paysplit.modules.users import models as _users_models  # noqa: F401
+from paysplit.modules.wallets import models as _wallets_models  # noqa: F401
 from paysplit.modules.webhooks import models as _webhooks_models  # noqa: F401
 
 _DEFAULT_TEST_DB_URL = "postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test"
@@ -105,7 +107,7 @@ def pg_session_factory(pg_engine) -> Iterator[sessionmaker[Session]]:
     with pg_engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE TABLE salary_payments, collection_accounts, "
+                "TRUNCATE TABLE beneficiaries, wallets, salary_payments, collection_accounts, "
                 "ledger_entries, ledger_transactions, ledger_accounts, "
                 "provider_events, kyc_events, kyc_verifications, "
                 "user_profiles, email_logs, jobs, audit_logs, one_time_tokens, "
