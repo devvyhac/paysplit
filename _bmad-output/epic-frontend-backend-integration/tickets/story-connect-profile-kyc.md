@@ -38,3 +38,18 @@ Verify: Exercise profile save, BVN/NIN submission, a challenge when requested, a
 
 - Risk: Identity data and incorrect approval affect privacy and eligibility.
 - Check that raw BVN, NIN, codes, and selfie payloads are absent from persisted client state and logs.
+
+## Implementation and verification
+
+The signed-in Profile screen reads `GET /api/v1/me`, patches names with `PATCH /api/v1/me`, and saves country, phone, and the nullable salary day with `PUT /api/v1/me/profile`. The email address is read-only. The KYC screen reads `GET /api/v1/kyc/status` on entry and reload, then uses the returned next action to start or restart identity verification, submit a challenge or selfie, display pending status, or show approval.
+
+- **Chromium passed:** profile save and reload preserved the edited name, normalized E.164 phone and salary day 31. The UI showed the invalid-phone API error and accepted a corrected save.
+- **Chromium passed:** a missing profile blocked KYC start with the API error and a link to Profile. BVN submission showed masked identity data and the challenge. Reload restored the challenge, an incorrect code showed an API error, and the correct code advanced to liveness. Selfie submission moved the UI to pending and reload restored pending. After a signed test webhook, status refresh showed approval and the dashboard link. Browser storage checks found no raw BVN, rejected code or selfie payload.
+- **Automated checks passed:** production frontend build and nine targeted backend auth/profile/KYC integration tests. FastAPI and pytest received explicit URLs to the same disposable loopback PostgreSQL cluster for their sequential runs. The tests did not connect to Neon.
+- **Didit sandbox outstanding:** the browser used the repository's deterministic verification adapter under FastAPI. Live Didit BVN/NIN responses, any sandbox challenge, liveness decision and provider-delivered webhook remain unverified.
+
+The follow-up browser pass refreshed status after selecting the selfie, submitted that selection, completed approval through the test webhook, and restored the approved state on dashboard reload.
+
+### Live Didit follow-up
+
+Didit sandbox request `req_e61783b14ba9` reached `POST /v3/database-validation/` and returned HTTP 400. PaySplit sent `nga_national_id` as a JSON field and omitted the service selector. The response listed `bvn` and `selfie` under `fields_required_by`, consistent with Didit applying the default BVN service to the NIN request. The provider contract correction and live retest are pending.

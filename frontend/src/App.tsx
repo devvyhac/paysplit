@@ -1,0 +1,155 @@
+import React, { useState, useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { Loader2 } from 'lucide-react';
+import { TopNavbar } from './components/layout/TopNavbar';
+import { AccountDetailsModal } from './components/modals/AccountDetailsModal';
+import { AppStateProvider, useAppState } from './context/AppStateContext';
+import { AnalyticsPage } from './pages/AnalyticsPage';
+import { AuthPage } from './pages/AuthPage';
+import { BeneficiaryDetailPage } from './pages/BeneficiaryDetailPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { DestinationsPage } from './pages/DestinationsPage';
+import { KycOnboardingPage } from './pages/KycOnboardingPage';
+import { ProfileSettingsPage } from './pages/ProfileSettingsPage';
+import { SplitRulesPage } from './pages/SplitRulesPage';
+import { TransactionsPage } from './pages/TransactionsPage';
+import { WalletDetailPage } from './pages/WalletDetailPage';
+import apiClient from './api/client';
+import { customerApi, kycProfilePatch } from './api/customer';
+import { createInitialState } from './api/mockClient';
+
+const AuthLoading: React.FC = () => (
+  <div className="min-h-screen bg-[#FBFDFF] flex items-center justify-center">
+    <Loader2 className="h-8 w-8 animate-spin text-[#24A0ED]" />
+  </div>
+);
+
+const AppShell: React.FC = () => {
+  const { state, setAuth, updateProfile } = useAppState();
+  const [accountDetailsOpen, setAccountDetailsOpen] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+
+  // Check auth status on mount if we have tokens
+  useEffect(() => {
+    let mounted = true;
+    // Safety timeout in case auth check hangs
+    const timeoutId = setTimeout(() => {
+      if (mounted) setAuthChecked(true);
+    }, 5000);
+
+    const checkAuth = async () => {
+      try {
+        if (apiClient.isAuthenticated()) {
+          try {
+            const user = await apiClient.getMe();
+            // Sync app state with real user data
+            if (mounted) {
+              setAuth({
+                id: user.id,
+                accountCode: '',
+                firstName: user.first_name,
+                lastName: user.last_name,
+                email: user.email,
+                phone: '',
+                memberSince: new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+                kycStatus: 'UNVERIFIED',
+                tierLabel: 'Tier 0 (Unverified)',
+                dvaBankName: 'Providus Bank / PaySplit',
+                dvaAccountNumber: '',
+                dvaAccountName: `${user.first_name} ${user.last_name}`,
+                employerName: '',
+                monthlySalaryKobo: 0,
+                expectedPaydayDay: 25,
+                onboardingWizardCompleted: false,
+              });
+              void customerApi.getKyc().then((status) => {
+                if (mounted) updateProfile(kycProfilePatch(status));
+              }).catch(() => {
+                // KYC remains available independently of session hydration.
+              });
+            }
+          } catch {
+            // Token invalid or expired, clear it
+            apiClient.clearAuth();
+            if (mounted) {
+              setAuth(createInitialState().user, false);
+            }
+          }
+        } else {
+          if (mounted && state.isAuthenticated && !state.isDemoSession) {
+            setAuth(createInitialState().user, false);
+          }
+        }
+      } finally {
+        if (mounted) {
+          clearTimeout(timeoutId);
+          setAuthChecked(true);
+        }
+      }
+    };
+    checkAuth();
+    return () => { mounted = false; clearTimeout(timeoutId); };
+  }, [setAuth, updateProfile, state.isAuthenticated, state.isDemoSession]);
+
+  if (!authChecked) {
+    return <AuthLoading />;
+  }
+
+  if (!state.isAuthenticated) {
+    return (
+      <Routes>
+        <Route path="/auth" element={<AuthPage />} />
+        <Route path="/verify-email" element={<AuthPage />} />
+        <Route path="/reset-password" element={<AuthPage />} />
+        <Route path="*" element={<Navigate to="/auth" replace />} />
+      </Routes>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#FBFDFF]">
+      <TopNavbar onOpenPayIn={() => setAccountDetailsOpen(true)} />
+      <Routes>
+        <Route path="/auth" element={<Navigate to="/dashboard" replace />} />
+        <Route path="/verify-email" element={<AuthPage />} />
+        <Route path="/reset-password" element={<AuthPage />} />
+        <Route
+          path="/dashboard"
+          element={<DashboardPage onOpenAccountDetails={() => setAccountDetailsOpen(true)} />}
+        />
+        <Route path="/kyc" element={<KycOnboardingPage />} />
+        <Route path="/transactions" element={<TransactionsPage />} />
+        <Route path="/destinations" element={<DestinationsPage />} />
+        <Route path="/destinations/wallet/:id" element={<WalletDetailPage />} />
+        <Route path="/destinations/beneficiary/:id" element={<BeneficiaryDetailPage />} />
+        <Route
+          path="/split-rules"
+          element={<SplitRulesPage onOpenAccountDetails={() => setAccountDetailsOpen(true)} />}
+        />
+        <Route path="/analytics" element={<AnalyticsPage />} />
+        <Route
+          path="/profile"
+          element={<ProfileSettingsPage onOpenAccountDetails={() => setAccountDetailsOpen(true)} />}
+        />
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      </Routes>
+
+      <AccountDetailsModal
+        open={accountDetailsOpen}
+        onClose={() => setAccountDetailsOpen(false)}
+      />
+    </div>
+  );
+};
+
+export const App: React.FC = () => {
+  return (
+    <AppStateProvider>
+      <BrowserRouter>
+        <AppShell />
+      </BrowserRouter>
+    </AppStateProvider>
+  );
+};
+
+export default App;

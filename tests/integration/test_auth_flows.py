@@ -121,6 +121,13 @@ def test_full_auth_lifecycle_and_refresh_family_revocation(
         # 4. Verify email
         ver = client.post("/api/v1/auth/verify-email", json={"token": raw_verify_token})
         assert ver.status_code == 200
+        verification_session = ver.json()["session"]
+        verified_user = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {verification_session['access_token']}"},
+        )
+        assert verified_user.status_code == 200
+        assert verified_user.json()["email_verified"] is True
 
         # Reusing verification token fails with 400
         ver_reuse = client.post("/api/v1/auth/verify-email", json={"token": raw_verify_token})

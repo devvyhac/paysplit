@@ -23,6 +23,7 @@ from paysplit.modules.auth.schemas import (
     TokenPairResponse,
     UserSummaryResponse,
     VerifyEmailRequest,
+    VerifyEmailResponse,
 )
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
@@ -68,17 +69,18 @@ def register(
 
 @router.post(
     "/verify-email",
-    response_model=MessageResponse,
+    response_model=VerifyEmailResponse,
     dependencies=[Depends(public_route)],
 )
 def verify_email(
     payload: VerifyEmailRequest,
     request: Request,
     session: Session = Depends(get_db),
-) -> MessageResponse:
-    """Verify email address using a single-use verification token."""
+) -> VerifyEmailResponse:
+    """Verify email address and start a session for a newly verified customer."""
     return service.verify_email(
         session,
+        settings=_settings(request),
         payload=payload,
         ip_address=_client_ip(request),
     )

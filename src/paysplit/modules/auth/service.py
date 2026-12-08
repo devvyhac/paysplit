@@ -32,6 +32,7 @@ from paysplit.modules.auth.schemas import (
     ResetPasswordRequest,
     TokenPairResponse,
     VerifyEmailRequest,
+    VerifyEmailResponse,
 )
 from paysplit.worker import JOB_TYPE_SEND_EMAIL, enqueue_job
 
@@ -201,9 +202,10 @@ def register_user(
 def verify_email(
     session: Session,
     *,
+    settings: Settings,
     payload: VerifyEmailRequest,
     ip_address: str | None,
-) -> MessageResponse:
+) -> VerifyEmailResponse:
     """Verify a user's email address with a single-use expiring token."""
     now = datetime.now(UTC)
     token_hash = hash_token(payload.token)
@@ -226,7 +228,7 @@ def verify_email(
             message="Verification token is invalid or has expired.",
         )
 
-    user = session.get(User, token_row.user_id)
+    user = session.get(User, token_row.user_id, with_for_update=True)
     if user is None or user.status != "active":
         raise BadRequestError(
             code="INVALID_OR_EXPIRED_TOKEN",
@@ -234,8 +236,11 @@ def verify_email(
         )
 
     token_row.used_at = now
+    pair = None
     if user.email_verified_at is None:
         user.email_verified_at = now
+        if user.role == "user":
+            pair, _ = _issue_token_pair(session, settings=settings, user=user, family_id=uuid.uuid4())
 
     audit_service.record(
         session,
@@ -247,7 +252,7 @@ def verify_email(
         ip_address=ip_address,
     )
     session.commit()
-    return MessageResponse(message="Email verified successfully.")
+    return VerifyEmailResponse(message="Email verified successfully.", session=pair)
 
 
 def resend_verification(

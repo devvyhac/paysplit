@@ -105,6 +105,10 @@ class TokenPairResponse(BaseResponse):
     expires_in: int
 
 
+class VerifyEmailResponse(MessageResponse):
+    session: TokenPairResponse | None = None
+
+
 class UserSummaryResponse(BaseResponse):
     """Authenticated user summary."""
 
