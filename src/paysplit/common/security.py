@@ -11,6 +11,7 @@ from typing import Any
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from cryptography.fernet import Fernet, InvalidToken
 
 from paysplit.common.errors import UnauthorizedError
 
@@ -84,3 +85,31 @@ def decode_access_token(
             message="Invalid access token claims.",
         )
     return dict(payload)
+
+
+def encrypt_pii(plaintext: str, key: str) -> str:
+    """Encrypt sensitive PII (BVN, NIN, account number) at rest using Fernet."""
+    if not plaintext:
+        raise ValueError("plaintext must not be empty")
+    fernet = Fernet(key.encode("utf-8"))
+    return fernet.encrypt(plaintext.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_pii(ciphertext: str, key: str) -> str:
+    """Decrypt Fernet-encrypted PII ciphertext."""
+    if not ciphertext:
+        raise ValueError("ciphertext must not be empty")
+    fernet = Fernet(key.encode("utf-8"))
+    try:
+        return fernet.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+    except InvalidToken as exc:
+        raise ValueError("Invalid PII ciphertext or encryption key.") from exc
+
+
+def mask_identifier(value: str, *, visible_digits: int = 4) -> str:
+    """Mask an identifier leaving only the trailing `visible_digits` exposed."""
+    if not value:
+        return ""
+    if len(value) <= visible_digits:
+        return "*" * len(value)
+    return ("*" * (len(value) - visible_digits)) + value[-visible_digits:]

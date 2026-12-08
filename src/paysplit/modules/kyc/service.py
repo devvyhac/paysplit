@@ -1,0 +1,554 @@
+"""KYC verification service, webhook state mapping, and assert_can_disburse gate."""
+
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from paysplit.adapters.verification.port import (
+    VerificationError,
+    VerificationWebhookEvent,
+)
+from paysplit.adapters.verification.router import VerificationRouter
+from paysplit.common.config import Settings
+from paysplit.common.errors import (
+    AppError,
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+)
+from paysplit.common.security import encrypt_pii, mask_identifier
+from paysplit.core.kyc_types import (
+    KycStatus,
+    RestrictedActionKind,
+    StepStatus,
+    derive_next_action,
+    derive_overall_status,
+)
+from paysplit.modules.audit import service as audit_service
+from paysplit.modules.auth.models import User
+from paysplit.modules.kyc.models import KycEvent, KycVerification, TransactionLimit
+from paysplit.modules.kyc.schemas import (
+    KycStatusResponse,
+    LivenessRequest,
+    StartKycRequest,
+    SubmitCodeRequest,
+)
+from paysplit.modules.users.models import UserProfile
+from paysplit.worker import JOB_TYPE_KYC_NOTIFICATION, enqueue_job
+
+_RESTRICTED_ACTION_KINDS = frozenset(item.value for item in RestrictedActionKind)
+
+
+def _latest_verification(session: Session, user_id: uuid.UUID) -> KycVerification | None:
+    stmt = (
+        select(KycVerification)
+        .where(KycVerification.user_id == user_id)
+        .order_by(KycVerification.created_at.desc())
+        .limit(1)
+    )
+    return session.scalars(stmt).first()
+
+
+def _to_status_response(ver: KycVerification | None) -> KycStatusResponse:
+    if ver is None:
+        return KycStatusResponse(
+            overall_status=KycStatus.NOT_STARTED,
+            identity_status=StepStatus.NOT_STARTED.value,
+            liveness_status=StepStatus.NOT_STARTED.value,
+            tier="unverified",
+            next_action="start_kyc",
+        )
+    overall = KycStatus(ver.overall_status)
+    return KycStatusResponse(
+        verification_id=ver.id,
+        provider=ver.provider,
+        id_type=ver.id_type,
+        identifier_masked=mask_identifier("*******" + ver.identifier_last4),
+        identifier_last4=ver.identifier_last4,
+        overall_status=overall,
+        identity_status=ver.identity_status,
+        liveness_status=ver.liveness_status,
+        tier=ver.tier,
+        next_action=derive_next_action(overall, ver.identity_status, ver.liveness_status),
+        failure_reason=ver.failure_reason,
+    )
+
+
+def _raise_for_verification_error(exc: VerificationError) -> AppError:
+    return AppError(
+        status_code=exc.status_code,
+        code=exc.code,
+        message=exc.message,
+    )
+
+
+def start_kyc(
+    session_factory: sessionmaker[Session],
+    *,
+    settings: Settings,
+    verification_router: VerificationRouter,
+    user: User,
+    payload: StartKycRequest,
+    ip_address: str | None = None,
+) -> KycStatusResponse:
+    """Start BVN/NIN KYC without holding DB locks during provider HTTP calls (AD-2)."""
+    with session_factory() as session:
+        profile = session.scalars(
+            select(UserProfile).where(UserProfile.user_id == user.id)
+        ).first()
+        if profile is None:
+            raise AppError(
+                status_code=422,
+                code="PROFILE_REQUIRED",
+                message="Please complete your country and phone profile before starting KYC.",
+                details={"next_step": "complete_profile"},
+            )
+        existing = _latest_verification(session, user.id)
+        if existing is not None and existing.overall_status == KycStatus.APPROVED.value:
+            raise ConflictError(
+                code="KYC_ALREADY_APPROVED",
+                message="KYC verification is already approved.",
+            )
+        try:
+            provider = verification_router.get_provider(profile.country)
+        except VerificationError as exc:
+            raise _raise_for_verification_error(exc) from exc
+        phone = profile.phone
+        first_name = user.first_name
+        last_name = user.last_name
+        user_id = user.id
+        user_role = user.role
+
+    try:
+        result = provider.start_kyc(
+            user_id=str(user_id),
+            id_type=payload.id_type,
+            identifier=payload.identifier,
+            first_name=first_name,
+            last_name=last_name,
+            phone=phone,
+        )
+    except VerificationError as exc:
+        raise _raise_for_verification_error(exc) from exc
+
+    encrypted = encrypt_pii(payload.identifier, settings.PII_ENCRYPTION_KEY)
+    last4 = payload.identifier[-4:]
+
+    with session_factory() as session:
+        ver = KycVerification(
+            user_id=user_id,
+            provider=result.provider,
+            provider_reference=result.provider_reference,
+            overall_status=result.overall_status.value,
+            id_type=payload.id_type,
+            identifier_encrypted=encrypted,
+            identifier_last4=last4,
+            identity_status=result.identity_status,
+            liveness_status=result.liveness_status,
+            tier="unverified",
+            failure_reason=result.failure_reason,
+        )
+        session.add(ver)
+        session.flush()
+        session.add(
+            KycEvent(
+                verification_id=ver.id,
+                raw_status=result.raw_status or result.overall_status.value,
+                mapped_status=result.overall_status.value,
+                payload_reference=result.provider_reference,
+            )
+        )
+        audit_service.record(
+            session,
+            action="kyc.started",
+            actor_user_id=user_id,
+            actor_role=user_role,
+            target_type="kyc_verification",
+            target_id=str(ver.id),
+            ip_address=ip_address,
+            metadata={
+                "provider": result.provider,
+                "id_type": payload.id_type,
+                "identifier_last4": last4,
+                "overall_status": result.overall_status.value,
+            },
+        )
+        session.commit()
+        session.refresh(ver)
+        return _to_status_response(ver)
+
+
+def submit_code(
+    session_factory: sessionmaker[Session],
+    *,
+    verification_router: VerificationRouter,
+    user: User,
+    payload: SubmitCodeRequest,
+    ip_address: str | None = None,
+) -> KycStatusResponse:
+    """Validate an OTP/challenge code with the verification provider (AD-2)."""
+    with session_factory() as session:
+        ver = _latest_verification(session, user.id)
+        if ver is None:
+            raise NotFoundError(code="KYC_NOT_FOUND", message="No KYC verification found.")
+        if ver.overall_status == KycStatus.APPROVED.value:
+            raise ConflictError(
+                code="KYC_ALREADY_APPROVED",
+                message="KYC verification is already approved.",
+            )
+        if ver.identity_status != StepStatus.ACTION_REQUIRED.value:
+            raise ConflictError(
+                code="KYC_CODE_NOT_REQUIRED",
+                message="No challenge code is currently required for this verification.",
+            )
+        if not ver.provider_reference:
+            raise BadRequestError(
+                code="KYC_INVALID_STATE",
+                message="Verification is missing a provider reference.",
+            )
+        provider = verification_router.get_provider_by_name(ver.provider)
+        if provider is None:
+            raise AppError(
+                status_code=503,
+                code="KYC_PROVIDER_UNAVAILABLE",
+                message=f"Verification provider '{ver.provider}' is not registered.",
+            )
+        ver_id = ver.id
+        provider_ref = ver.provider_reference
+        liveness_status = ver.liveness_status
+        user_id = user.id
+        user_role = user.role
+
+    try:
+        code_result = provider.submit_code(
+            provider_reference=provider_ref,
+            code=payload.code,
+        )
+    except VerificationError as exc:
+        raise _raise_for_verification_error(exc) from exc
+
+    with session_factory() as session:
+        ver = session.scalars(
+            select(KycVerification)
+            .where(KycVerification.id == ver_id)
+            .with_for_update()
+        ).first()
+        if ver is None:
+            raise NotFoundError(code="KYC_NOT_FOUND", message="No KYC verification found.")
+        if ver.overall_status == KycStatus.APPROVED.value:
+            return _to_status_response(ver)
+
+        session.add(
+            KycEvent(
+                verification_id=ver.id,
+                raw_status=(
+                    code_result.raw_status or ("verified" if code_result.verified else "failed")
+                ),
+                mapped_status=code_result.overall_status.value,
+                payload_reference=provider_ref,
+            )
+        )
+        if not code_result.verified:
+            audit_service.record(
+                session,
+                action="kyc.code_failed",
+                actor_user_id=user_id,
+                actor_role=user_role,
+                target_type="kyc_verification",
+                target_id=str(ver.id),
+                ip_address=ip_address,
+                metadata={"provider": ver.provider},
+            )
+            session.commit()
+            raise BadRequestError(
+                code="KYC_CHALLENGE_FAILED",
+                message=code_result.failure_reason or "Invalid or expired verification code.",
+            )
+
+        ver.identity_status = code_result.identity_status
+        ver.overall_status = derive_overall_status(
+            code_result.identity_status,
+            liveness_status,
+        ).value
+        ver.failure_reason = None
+        audit_service.record(
+            session,
+            action="kyc.code_verified",
+            actor_user_id=user_id,
+            actor_role=user_role,
+            target_type="kyc_verification",
+            target_id=str(ver.id),
+            ip_address=ip_address,
+            metadata={"provider": ver.provider, "overall_status": ver.overall_status},
+        )
+        session.commit()
+        session.refresh(ver)
+        return _to_status_response(ver)
+
+
+def start_liveness(
+    session_factory: sessionmaker[Session],
+    *,
+    verification_router: VerificationRouter,
+    user: User,
+    payload: LivenessRequest,
+    ip_address: str | None = None,
+) -> KycStatusResponse:
+    """Submit selfie/liveness check after identity step passes (AD-2)."""
+    with session_factory() as session:
+        ver = _latest_verification(session, user.id)
+        if ver is None:
+            raise NotFoundError(code="KYC_NOT_FOUND", message="No KYC verification found.")
+        if ver.overall_status == KycStatus.APPROVED.value:
+            raise ConflictError(
+                code="KYC_ALREADY_APPROVED",
+                message="KYC verification is already approved.",
+            )
+        if ver.identity_status != StepStatus.PASSED.value:
+            raise ConflictError(
+                code="KYC_IDENTITY_NOT_PASSED",
+                message="Identity verification must pass before submitting liveness.",
+            )
+        if not ver.provider_reference:
+            raise BadRequestError(
+                code="KYC_INVALID_STATE",
+                message="Verification is missing a provider reference.",
+            )
+        provider = verification_router.get_provider_by_name(ver.provider)
+        if provider is None:
+            raise AppError(
+                status_code=503,
+                code="KYC_PROVIDER_UNAVAILABLE",
+                message=f"Verification provider '{ver.provider}' is not registered.",
+            )
+        ver_id = ver.id
+        provider_ref = ver.provider_reference
+        user_id = user.id
+        user_role = user.role
+
+    try:
+        liveness_result = provider.start_liveness(
+            provider_reference=provider_ref,
+            selfie_image=payload.selfie_image,
+        )
+    except VerificationError as exc:
+        raise _raise_for_verification_error(exc) from exc
+
+    with session_factory() as session:
+        ver = session.scalars(
+            select(KycVerification)
+            .where(KycVerification.id == ver_id)
+            .with_for_update()
+        ).first()
+        if ver is None:
+            raise NotFoundError(code="KYC_NOT_FOUND", message="No KYC verification found.")
+        if ver.overall_status == KycStatus.APPROVED.value:
+            return _to_status_response(ver)
+
+        ver.liveness_status = liveness_result.liveness_status
+        # Never mark overall_status as approved from liveness submission alone;
+        # confirmation arrives via signed webhook or provider status query.
+        if liveness_result.overall_status == KycStatus.APPROVED:
+            ver.overall_status = KycStatus.PENDING_REVIEW.value
+        else:
+            ver.overall_status = liveness_result.overall_status.value
+        ver.failure_reason = liveness_result.failure_reason
+
+        session.add(
+            KycEvent(
+                verification_id=ver.id,
+                raw_status=liveness_result.raw_status or ver.liveness_status,
+                mapped_status=ver.overall_status,
+                payload_reference=provider_ref,
+            )
+        )
+        audit_service.record(
+            session,
+            action="kyc.liveness_submitted",
+            actor_user_id=user_id,
+            actor_role=user_role,
+            target_type="kyc_verification",
+            target_id=str(ver.id),
+            ip_address=ip_address,
+            metadata={"provider": ver.provider, "overall_status": ver.overall_status},
+        )
+        session.commit()
+        session.refresh(ver)
+        return _to_status_response(ver)
+
+
+def get_status(session: Session, *, user: User) -> KycStatusResponse:
+    """Return current masked KYC status and next_action for onboarding resumption."""
+    ver = _latest_verification(session, user.id)
+    return _to_status_response(ver)
+
+
+def apply_webhook_event(
+    session: Session,
+    *,
+    event: VerificationWebhookEvent,
+) -> KycVerification | None:
+    """Apply a verified KYC webhook event within the caller's DB transaction."""
+    if not event.provider_reference:
+        return None
+
+    ver = session.scalars(
+        select(KycVerification)
+        .where(KycVerification.provider_reference == event.provider_reference)
+        .with_for_update()
+    ).first()
+    if ver is None:
+        return None
+
+    if (
+        ver.overall_status == KycStatus.APPROVED.value
+        and event.overall_status != KycStatus.REVERIFICATION_REQUIRED
+    ):
+        return ver
+
+    identity_already_passed = ver.identity_status == StepStatus.PASSED.value
+    if event.identity_status is not None and (
+        identity_already_passed or event.identity_status != StepStatus.PASSED.value
+    ):
+        ver.identity_status = event.identity_status
+    if event.liveness_status is not None:
+        ver.liveness_status = event.liveness_status
+
+    if event.overall_status == KycStatus.REVERIFICATION_REQUIRED:
+        new_overall = KycStatus.REVERIFICATION_REQUIRED
+    else:
+        new_overall = derive_overall_status(ver.identity_status, ver.liveness_status)
+
+    ver.overall_status = new_overall.value
+    if new_overall == KycStatus.APPROVED:
+        ver.tier = "verified"
+        ver.failure_reason = None
+    elif new_overall in {KycStatus.REJECTED, KycStatus.REVERIFICATION_REQUIRED}:
+        ver.tier = "unverified"
+        ver.failure_reason = event.failure_reason or ver.failure_reason
+
+    session.add(
+        KycEvent(
+            verification_id=ver.id,
+            raw_status=event.raw_status or new_overall.value,
+            mapped_status=new_overall.value,
+            payload_reference=event.event_key,
+        )
+    )
+    enqueue_job(
+        session,
+        job_type=JOB_TYPE_KYC_NOTIFICATION,
+        idempotency_key=f"kyc_notify:{event.provider}:{event.event_key}",
+        payload={
+            "user_id": str(ver.user_id),
+            "verification_id": str(ver.id),
+            "overall_status": new_overall.value,
+        },
+    )
+    audit_service.record(
+        session,
+        action="kyc.status_updated",
+        actor_role="system",
+        target_type="kyc_verification",
+        target_id=str(ver.id),
+        metadata={
+            "provider": event.provider,
+            "event_key": event.event_key,
+            "overall_status": new_overall.value,
+            "tier": ver.tier,
+        },
+    )
+    return ver
+
+
+def assert_can_disburse(
+    session: Session,
+    user: User,
+    amount_kobo: int,
+    kind: str | RestrictedActionKind,
+    *,
+    daily_spent_kobo: int = 0,
+    monthly_spent_kobo: int = 0,
+) -> None:
+    """Centralized backend eligibility & tier limit gate (INV-8, E01-REQ-07)."""
+    action_kind = kind.value if isinstance(kind, RestrictedActionKind) else str(kind)
+    if action_kind not in _RESTRICTED_ACTION_KINDS:
+        raise BadRequestError(
+            code="INVALID_DISBURSEMENT_KIND",
+            message=f"Unsupported restricted action kind '{action_kind}'.",
+        )
+
+    if user.status != "active":
+        raise ForbiddenError(
+            code="ACCOUNT_INACTIVE",
+            message="Your account is not active.",
+            details={"next_step": "contact_support", "action": action_kind},
+        )
+
+    ver = _latest_verification(session, user.id)
+    if ver is None or ver.overall_status != KycStatus.APPROVED.value:
+        next_step = (
+            "start_kyc"
+            if ver is None
+            else derive_next_action(
+                KycStatus(ver.overall_status),
+                ver.identity_status,
+                ver.liveness_status,
+            )
+        )
+        raise ForbiddenError(
+            code="KYC_REQUIRED",
+            message="Complete and pass KYC verification before performing this action.",
+            details={
+                "next_step": next_step,
+                "action": action_kind,
+                "overall_status": ver.overall_status if ver is not None else "not_started",
+            },
+        )
+
+    limit = session.scalars(
+        select(TransactionLimit).where(TransactionLimit.tier == ver.tier)
+    ).first()
+    per_transfer_cap = limit.per_transfer_cap_kobo if limit is not None else 0
+    if limit is None or amount_kobo > per_transfer_cap:
+        raise ForbiddenError(
+            code="TIER_LIMIT_EXCEEDED",
+            message="Amount exceeds your current tier per-transfer limit.",
+            details={
+                "next_step": "reduce_amount_or_upgrade_tier",
+                "action": action_kind,
+                "tier": ver.tier,
+                "per_transfer_cap_kobo": per_transfer_cap,
+                "requested_amount_kobo": amount_kobo,
+            },
+        )
+    if daily_spent_kobo + amount_kobo > limit.daily_cap_kobo:
+        raise ForbiddenError(
+            code="TIER_LIMIT_EXCEEDED",
+            message="Amount exceeds your current tier daily transaction limit.",
+            details={
+                "next_step": "wait_for_daily_reset_or_reduce_amount",
+                "action": action_kind,
+                "tier": ver.tier,
+                "daily_cap_kobo": limit.daily_cap_kobo,
+                "daily_spent_kobo": daily_spent_kobo,
+                "requested_amount_kobo": amount_kobo,
+            },
+        )
+    if monthly_spent_kobo + amount_kobo > limit.monthly_cap_kobo:
+        raise ForbiddenError(
+            code="TIER_LIMIT_EXCEEDED",
+            message="Amount exceeds your current tier monthly transaction limit.",
+            details={
+                "next_step": "wait_for_monthly_reset_or_reduce_amount",
+                "action": action_kind,
+                "tier": ver.tier,
+                "monthly_cap_kobo": limit.monthly_cap_kobo,
+                "monthly_spent_kobo": monthly_spent_kobo,
+                "requested_amount_kobo": amount_kobo,
+            },
+        )

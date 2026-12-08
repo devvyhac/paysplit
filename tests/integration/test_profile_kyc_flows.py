@@ -1,0 +1,431 @@
+"""Real-Postgres integration tests for profile setup, KYC, webhooks, and eligibility gating."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+from tests.conftest import make_test_settings
+from tests.fakes import FakeVerificationAdapter
+
+from paysplit.adapters.verification.port import VerificationWebhookEvent
+from paysplit.adapters.verification.router import VerificationRouter
+from paysplit.common.errors import ForbiddenError
+from paysplit.common.security import create_access_token, decrypt_pii, hash_password
+from paysplit.core.kyc_types import KycStatus, RestrictedActionKind
+from paysplit.main import create_app
+from paysplit.modules.audit.models import AuditLog
+from paysplit.modules.auth.models import User
+from paysplit.modules.kyc.models import KycEvent, KycVerification
+from paysplit.modules.kyc.service import apply_webhook_event, assert_can_disburse
+from paysplit.modules.webhooks.models import ProviderEvent
+from paysplit.worker import JOB_TYPE_KYC_NOTIFICATION, Job
+
+
+def _create_user(
+    session_factory: sessionmaker[Session],
+    *,
+    email: str,
+    verified: bool = True,
+    status: str = "active",
+) -> User:
+    with session_factory() as session:
+        user = User(
+            email=email,
+            password_hash=hash_password("StrongPass123!"),
+            first_name="Ada",
+            last_name="Okafor",
+            role="user",
+            email_verified_at=datetime.now(UTC) if verified else None,
+            status=status,
+        )
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        return user
+
+
+def _auth_headers(user: User, secret: str) -> dict[str, str]:
+    token = create_access_token(
+        subject=str(user.id),
+        role=user.role,
+        email_verified=user.email_verified_at is not None,
+        secret=secret,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _sign(body: bytes, secret: str) -> str:
+    return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+
+
+def test_profile_setup_and_validation_against_postgres(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    try:
+        unverified = _create_user(
+            pg_session_factory,
+            email="unverified@example.com",
+            verified=False,
+        )
+        verified = _create_user(pg_session_factory, email="verified@example.com", verified=True)
+
+        with TestClient(app) as client:
+            # Unverified user gets 403 on PUT /api/v1/me/profile
+            r_unverified = client.put(
+                "/api/v1/me/profile",
+                json={"country": "NG", "phone": "08031234567"},
+                headers=_auth_headers(unverified, settings.JWT_SECRET),
+            )
+            assert r_unverified.status_code == 403
+
+            # Invalid phone returns 422 VALIDATION_ERROR
+            r_invalid = client.put(
+                "/api/v1/me/profile",
+                json={"country": "NG", "phone": "not-a-phone"},
+                headers=_auth_headers(verified, settings.JWT_SECRET),
+            )
+            assert r_invalid.status_code == 422
+            assert r_invalid.json()["error"]["code"] == "VALIDATION_ERROR"
+
+            # Valid Nigerian local phone normalizes to E.164
+            r_ok = client.put(
+                "/api/v1/me/profile",
+                json={"country": "NG", "phone": "08031234567", "expected_salary_day": 25},
+                headers=_auth_headers(verified, settings.JWT_SECRET),
+            )
+            assert r_ok.status_code == 200
+            body = r_ok.json()
+            assert body["country"] == "NG"
+            assert body["phone"] == "+2348031234567"
+            assert body["expected_salary_day"] == 25
+
+            # GET /api/v1/me and PATCH /api/v1/me
+            r_me = client.get("/api/v1/me", headers=_auth_headers(verified, settings.JWT_SECRET))
+            assert r_me.status_code == 200
+            assert r_me.json()["profile"]["phone"] == "+2348031234567"
+
+            r_patch = client.patch(
+                "/api/v1/me",
+                json={"first_name": "Chidinma"},
+                headers=_auth_headers(verified, settings.JWT_SECRET),
+            )
+            assert r_patch.status_code == 200
+            assert r_patch.json()["first_name"] == "Chidinma"
+    finally:
+        app.state.engine.dispose()
+
+
+def test_full_kyc_challenge_liveness_webhook_and_resumption_flow(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    fake_adapter = FakeVerificationAdapter(
+        webhook_secret=settings.DOJAH_WEBHOOK_SECRET,
+        require_code=True,
+        valid_code="654321",
+    )
+    app.state.verification_router = VerificationRouter({"NG": fake_adapter})
+
+    try:
+        user = _create_user(pg_session_factory, email="kycuser@example.com", verified=True)
+        headers = _auth_headers(user, settings.JWT_SECRET)
+        bvn = "22233344455"
+
+        with TestClient(app) as client:
+            # 1. Initial GET /kyc/status returns not_started + start_kyc
+            r_init = client.get("/api/v1/kyc/status", headers=headers)
+            assert r_init.status_code == 200
+            assert r_init.json()["overall_status"] == "not_started"
+            assert r_init.json()["next_action"] == "start_kyc"
+
+            # 2. Profile setup
+            r_prof = client.put(
+                "/api/v1/me/profile",
+                json={"country": "NG", "phone": "+2348031234567"},
+                headers=headers,
+            )
+            assert r_prof.status_code == 200
+
+            # 3. Start KYC -> requires OTP code (action_required)
+            r_start = client.post(
+                "/api/v1/kyc/start",
+                json={"id_type": "bvn", "identifier": bvn},
+                headers=headers,
+            )
+            assert r_start.status_code == 200
+            start_data = r_start.json()
+            assert start_data["overall_status"] == "action_required"
+            assert start_data["next_action"] == "submit_code"
+            assert start_data["identifier_last4"] == "4455"
+            assert bvn not in json.dumps(start_data)
+
+            # 4. Liveness before identity passes -> 409
+            r_early_live = client.post(
+                "/api/v1/kyc/liveness",
+                json={"selfie_image": "data:image/jpeg;base64,AAAAAAAAAAAA"},
+                headers=headers,
+            )
+            assert r_early_live.status_code == 409
+
+            # 5. Wrong challenge code -> 400 KYC_CHALLENGE_FAILED, status unchanged
+            r_bad_code = client.post(
+                "/api/v1/kyc/submit-code",
+                json={"code": "000000"},
+                headers=headers,
+            )
+            assert r_bad_code.status_code == 400
+            assert r_bad_code.json()["error"]["code"] == "KYC_CHALLENGE_FAILED"
+            assert client.get("/api/v1/kyc/status", headers=headers).json()["overall_status"] == (
+                "action_required"
+            )
+
+            # 6. Valid challenge code -> identity passes, next_action = submit_liveness
+            r_good_code = client.post(
+                "/api/v1/kyc/submit-code",
+                json={"code": "654321"},
+                headers=headers,
+            )
+            assert r_good_code.status_code == 200
+            assert r_good_code.json()["identity_status"] == "passed"
+            assert r_good_code.json()["next_action"] == "submit_liveness"
+
+            # 7. Liveness submission -> pending_review (not approved until webhook)
+            r_live = client.post(
+                "/api/v1/kyc/liveness",
+                json={"selfie_image": "data:image/jpeg;base64,AAAAAAAAAAAA"},
+                headers=headers,
+            )
+            assert r_live.status_code == 200
+            assert r_live.json()["overall_status"] == "pending_review"
+            assert r_live.json()["next_action"] == "await_verification"
+
+            with pg_session_factory() as session:
+                ver = session.scalars(
+                    select(KycVerification).where(KycVerification.user_id == user.id)
+                ).one()
+                assert ver.identifier_encrypted != bvn
+                assert decrypt_pii(ver.identifier_encrypted, settings.PII_ENCRYPTION_KEY) == bvn
+                provider_ref = ver.provider_reference
+                assert provider_ref is not None
+
+            # 8. Webhook with invalid HMAC -> 401
+            wh_payload = json.dumps(
+                {
+                    "event_id": "evt_dojah_001",
+                    "event": "kyc.approved",
+                    "reference_id": provider_ref,
+                    "status": "approved",
+                }
+            ).encode("utf-8")
+            r_bad_wh = client.post(
+                "/api/v1/webhooks/kyc",
+                content=wh_payload,
+                headers={"Content-Type": "application/json", "X-Dojah-Signature": "invalid"},
+            )
+            assert r_bad_wh.status_code == 401
+
+            # 9. Webhook with valid HMAC -> 200, sets approved + tier=verified + job + audit
+            sig = _sign(wh_payload, settings.DOJAH_WEBHOOK_SECRET)
+            r_good_wh = client.post(
+                "/api/v1/webhooks/kyc",
+                content=wh_payload,
+                headers={"Content-Type": "application/json", "X-Dojah-Signature": sig},
+            )
+            assert r_good_wh.status_code == 200
+            assert r_good_wh.json() == {"status": "ok", "duplicate": False}
+
+            # 10. Duplicate webhook -> 200 no-op
+            r_dup_wh = client.post(
+                "/api/v1/webhooks/kyc",
+                content=wh_payload,
+                headers={"Content-Type": "application/json", "X-Dojah-Signature": sig},
+            )
+            assert r_dup_wh.status_code == 200
+            assert r_dup_wh.json() == {"status": "ok", "duplicate": True}
+
+            # 11. GET /kyc/status now approved + complete
+            r_final = client.get("/api/v1/kyc/status", headers=headers)
+            assert r_final.status_code == 200
+            assert r_final.json()["overall_status"] == "approved"
+            assert r_final.json()["tier"] == "verified"
+            assert r_final.json()["next_action"] == "complete"
+
+            # 12. Re-starting KYC when already approved -> 409
+            r_restart = client.post(
+                "/api/v1/kyc/start",
+                json={"id_type": "nin", "identifier": "12345678901"},
+                headers=headers,
+            )
+            assert r_restart.status_code == 409
+
+            with pg_session_factory() as session:
+                events = session.scalars(select(KycEvent)).all()
+                assert len(events) >= 4
+                pe = session.scalars(select(ProviderEvent)).all()
+                assert len(pe) == 1
+                jobs = session.scalars(
+                    select(Job).where(Job.job_type == JOB_TYPE_KYC_NOTIFICATION)
+                ).all()
+                assert len(jobs) == 1
+                audits = session.scalars(
+                    select(AuditLog).where(AuditLog.action == "kyc.status_updated")
+                ).all()
+                assert len(audits) == 1
+    finally:
+        app.state.engine.dispose()
+
+
+def test_assert_can_disburse_gates_all_restricted_actions_and_tier_limits(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    unverified = _create_user(pg_session_factory, email="gate-unverified@example.com")
+    verified = _create_user(pg_session_factory, email="gate-verified@example.com")
+    suspended = _create_user(
+        pg_session_factory,
+        email="gate-suspended@example.com",
+        status="suspended",
+    )
+
+    with pg_session_factory() as session:
+        session.add(
+            KycVerification(
+                id=uuid.uuid4(),
+                user_id=verified.id,
+                provider="dojah",
+                provider_reference="ref_gate_verified",
+                overall_status="approved",
+                id_type="bvn",
+                identifier_encrypted="enc",
+                identifier_last4="4455",
+                identity_status="passed",
+                liveness_status="passed",
+                tier="verified",
+            )
+        )
+        session.commit()
+
+        for action in RestrictedActionKind:
+            # Unverified user blocked with KYC_REQUIRED
+            with pytest.raises(ForbiddenError) as exc_unv:
+                assert_can_disburse(session, unverified, 100_000, action)
+            assert exc_unv.value.code == "KYC_REQUIRED"
+            assert exc_unv.value.details["next_step"] == "start_kyc"
+
+            # Suspended user blocked with ACCOUNT_INACTIVE
+            with pytest.raises(ForbiddenError) as exc_susp:
+                assert_can_disburse(session, suspended, 100_000, action)
+            assert exc_susp.value.code == "ACCOUNT_INACTIVE"
+
+            # Verified user above 50_000_000 kobo blocked with TIER_LIMIT_EXCEEDED
+            with pytest.raises(ForbiddenError) as exc_lim:
+                assert_can_disburse(session, verified, 50_000_001, action)
+            assert exc_lim.value.code == "TIER_LIMIT_EXCEEDED"
+
+            # Daily cap (200_000_000 kobo) exceeded
+            with pytest.raises(ForbiddenError) as exc_daily:
+                assert_can_disburse(
+                    session,
+                    verified,
+                    10_000_000,
+                    action,
+                    daily_spent_kobo=195_000_000,
+                )
+            assert exc_daily.value.code == "TIER_LIMIT_EXCEEDED"
+
+            # Monthly cap (1_000_000_000 kobo) exceeded
+            with pytest.raises(ForbiddenError) as exc_monthly:
+                assert_can_disburse(
+                    session,
+                    verified,
+                    10_000_000,
+                    action,
+                    monthly_spent_kobo=995_000_000,
+                )
+            assert exc_monthly.value.code == "TIER_LIMIT_EXCEEDED"
+
+            # Verified user within tier cap passes
+            assert_can_disburse(session, verified, 50_000_000, action)
+
+
+def test_webhook_guards_against_regression_and_unverified_identity_promotion(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    u_approved = _create_user(pg_session_factory, email="wh-approved@example.com")
+    u_pending_id = _create_user(pg_session_factory, email="wh-pending-id@example.com")
+
+    with pg_session_factory() as session:
+        v_approved = KycVerification(
+            id=uuid.uuid4(),
+            user_id=u_approved.id,
+            provider="dojah",
+            provider_reference="ref_wh_approved",
+            overall_status="approved",
+            id_type="bvn",
+            identifier_encrypted="enc",
+            identifier_last4="4455",
+            identity_status="passed",
+            liveness_status="passed",
+            tier="verified",
+        )
+        v_pending_id = KycVerification(
+            id=uuid.uuid4(),
+            user_id=u_pending_id.id,
+            provider="dojah",
+            provider_reference="ref_wh_pending_id",
+            overall_status="action_required",
+            id_type="bvn",
+            identifier_encrypted="enc",
+            identifier_last4="4455",
+            identity_status="action_required",
+            liveness_status="not_started",
+            tier="unverified",
+        )
+        session.add_all([v_approved, v_pending_id])
+        session.commit()
+
+        # Late rejected webhook must not regress approved verification
+        res_approved = apply_webhook_event(
+            session,
+            event=VerificationWebhookEvent(
+                provider="dojah",
+                event_key="evt_late_reject",
+                event_type="kyc.rejected",
+                provider_reference="ref_wh_approved",
+                liveness_status="failed",
+                overall_status=KycStatus.REJECTED,
+                raw_status="rejected",
+            ),
+        )
+        assert res_approved is not None
+        assert res_approved.overall_status == "approved"
+        assert res_approved.liveness_status == "passed"
+
+        # Approved webhook must not promote action_required identity_status to passed
+        res_pending = apply_webhook_event(
+            session,
+            event=VerificationWebhookEvent(
+                provider="dojah",
+                event_key="evt_premature_approve",
+                event_type="kyc.approved",
+                provider_reference="ref_wh_pending_id",
+                identity_status="passed",
+                liveness_status="passed",
+                overall_status=KycStatus.APPROVED,
+                raw_status="approved",
+            ),
+        )
+        assert res_pending is not None
+        assert res_pending.identity_status == "action_required"
+        assert res_pending.overall_status != "approved"
+        assert res_pending.tier == "unverified"

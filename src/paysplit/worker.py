@@ -29,6 +29,7 @@ from paysplit.common.logging import get_logger, scrub_string
 logger = get_logger(__name__)
 
 JOB_TYPE_SEND_EMAIL = "send_email"
+JOB_TYPE_KYC_NOTIFICATION = "kyc_notification"
 
 
 class Job(TimestampMixin, Base):
@@ -246,6 +247,102 @@ def _process_email_job(
             session.commit()
 
 
+def _process_kyc_notification_job(
+    session_factory: sessionmaker[Session],
+    email_provider: EmailProvider,
+    job: Job,
+    *,
+    max_attempts: int,
+) -> None:
+    """Send a KYC status notification email outside any DB transaction (AD-2)."""
+    from paysplit.modules.auth.models import User
+
+    payload = job.payload
+    user_id_raw = payload.get("user_id")
+    overall_status = str(payload.get("overall_status", "updated"))
+    if not user_id_raw:
+        with session_factory() as session:
+            db_job = session.get(Job, job.id)
+            if db_job is not None:
+                db_job.status = "dead_letter"
+                db_job.locked_at = None
+                db_job.last_error = "Missing user_id in kyc_notification payload"
+                session.commit()
+        return
+
+    user_id = uuid.UUID(str(user_id_raw))
+    with session_factory() as session:
+        user = session.get(User, user_id)
+        if user is None:
+            db_job = session.get(Job, job.id)
+            if db_job is not None:
+                db_job.status = "dead_letter"
+                db_job.locked_at = None
+                db_job.last_error = "User not found for kyc_notification"
+                session.commit()
+            return
+        to_email = user.email
+        first_name = user.first_name
+
+    message = EmailMessage(
+        to=to_email,
+        subject=f"PaySplit KYC Verification Update: {overall_status}",
+        html=(
+            f"<p>Hi {first_name}, your KYC verification status is now "
+            f"<strong>{overall_status}</strong>.</p>"
+        ),
+        text=f"Hi {first_name}, your KYC verification status is now {overall_status}.",
+        idempotency_key=job.idempotency_key,
+    )
+    provider_name = getattr(email_provider, "provider_name", "email")
+    try:
+        result = email_provider.send(message)
+        with session_factory() as session:
+            db_job = session.get(Job, job.id)
+            if db_job is not None:
+                db_job.status = "completed"
+                db_job.locked_at = None
+                db_job.last_error = None
+            session.add(
+                EmailLog(
+                    job_id=job.id,
+                    user_id=user_id,
+                    template="kyc_notification",
+                    recipient_masked=mask_email(to_email),
+                    provider=result.provider,
+                    provider_message_id=result.provider_message_id,
+                    status="sent",
+                )
+            )
+            session.commit()
+    except (EmailDeliveryError, Exception) as exc:
+        retryable = getattr(exc, "retryable", True)
+        scrubbed_err = scrub_string(f"{type(exc).__name__}: {exc}")[:1000]
+        with session_factory() as session:
+            db_job = session.get(Job, job.id)
+            if db_job is not None:
+                db_job.locked_at = None
+                db_job.last_error = scrubbed_err
+                if retryable and db_job.attempts < max_attempts:
+                    backoff = min(300, 2**db_job.attempts)
+                    db_job.status = "pending"
+                    db_job.run_at = datetime.now(UTC) + timedelta(seconds=backoff)
+                else:
+                    db_job.status = "dead_letter"
+            session.add(
+                EmailLog(
+                    job_id=job.id,
+                    user_id=user_id,
+                    template="kyc_notification",
+                    recipient_masked=mask_email(to_email),
+                    provider=provider_name,
+                    status="failed",
+                    error_message=scrubbed_err,
+                )
+            )
+            session.commit()
+
+
 def run_once(
     session_factory: sessionmaker[Session],
     email_provider: EmailProvider,
@@ -262,6 +359,13 @@ def run_once(
             break
         if job.job_type == JOB_TYPE_SEND_EMAIL:
             _process_email_job(
+                session_factory,
+                email_provider,
+                job,
+                max_attempts=max_attempts,
+            )
+        elif job.job_type == JOB_TYPE_KYC_NOTIFICATION:
+            _process_kyc_notification_job(
                 session_factory,
                 email_provider,
                 job,

@@ -18,3 +18,11 @@ build/
 # IDE
 .vscode/
 .idea/
+
+# BMad & local tooling
+.agents/
+.claude/
+_bmad/
+docs/
+skills-lock.json
+uv.lock

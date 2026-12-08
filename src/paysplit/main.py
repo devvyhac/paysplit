@@ -12,6 +12,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from paysplit.adapters.email.brevo import BrevoEmailProvider
+from paysplit.adapters.verification.dojah import DojahVerificationAdapter
+from paysplit.adapters.verification.router import VerificationRouter
 from paysplit.common.config import Settings, get_settings
 from paysplit.common.db import create_db_engine, create_session_factory
 from paysplit.common.errors import ServiceUnavailableError, register_exception_handlers
@@ -21,6 +23,9 @@ from paysplit.common.rate_limit import InMemoryRateLimiter
 from paysplit.modules.auth.dependencies import public_route
 from paysplit.modules.auth.router import admin_router
 from paysplit.modules.auth.router import router as auth_router
+from paysplit.modules.kyc.router import router as kyc_router
+from paysplit.modules.users.router import router as users_router
+from paysplit.modules.webhooks.router import router as webhooks_router
 from paysplit.worker import run_forever
 
 
@@ -71,6 +76,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.rate_limiter = InMemoryRateLimiter()
+    dojah_adapter = DojahVerificationAdapter(
+        app_id=resolved_settings.DOJAH_APP_ID,
+        api_key=resolved_settings.DOJAH_API_KEY,
+        webhook_secret=resolved_settings.DOJAH_WEBHOOK_SECRET,
+        base_url=resolved_settings.DOJAH_BASE_URL,
+        timeout_seconds=resolved_settings.DOJAH_TIMEOUT_SECONDS,
+    )
+    app.state.verification_router = VerificationRouter({"NG": dojah_adapter})
 
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
@@ -103,6 +116,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(admin_router, prefix="/api/v1")
+    app.include_router(users_router, prefix="/api/v1")
+    app.include_router(kyc_router, prefix="/api/v1")
+    app.include_router(webhooks_router, prefix="/api/v1")
 
     return app
 

@@ -24,9 +24,11 @@ _SENSITIVE_KEY_TOKENS = (
     "apikey",
     "bvn",
     "nin",
+    "identifier",
     "account_number",
     "email",
     "jwt",
+    "selfie",
 )
 
 _JWT_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
@@ -38,6 +40,10 @@ _TOKEN_PARAM_PATTERN = re.compile(
     r"([?&](?:token|access_token|refresh_token)=)[^&\s'\"]+",
     re.IGNORECASE,
 )
+_KYC_KV_PATTERN = re.compile(
+    r'(?i)("?(?:bvn|nin|identifier|account_number)"?\s*[:=]\s*"?)([A-Za-z0-9]{6,20})("?)'
+)
+_ELEVEN_DIGIT_PATTERN = re.compile(r"\b\d{11}\b")
 
 
 def set_request_id(request_id: str | None) -> None:
@@ -51,18 +57,22 @@ def get_request_id() -> str | None:
 
 
 def scrub_string(value: str) -> str:
-    """Scrub token-like patterns and email addresses from arbitrary log strings."""
+    """Scrub token-like patterns, KYC identifiers, and emails from arbitrary log strings."""
     cleaned = _BEARER_PATTERN.sub(f"Bearer {REDACTED}", value)
     cleaned = _JWT_PATTERN.sub(REDACTED, cleaned)
     cleaned = _RESEND_KEY_PATTERN.sub(REDACTED, cleaned)
     cleaned = _BREVO_KEY_PATTERN.sub(REDACTED, cleaned)
     cleaned = _TOKEN_PARAM_PATTERN.sub(rf"\1{REDACTED}", cleaned)
+    cleaned = _KYC_KV_PATTERN.sub(rf"\1{REDACTED}\3", cleaned)
+    cleaned = _ELEVEN_DIGIT_PATTERN.sub(REDACTED, cleaned)
     cleaned = _EMAIL_PATTERN.sub(REDACTED, cleaned)
     return cleaned
 
 
 def _is_sensitive_key(key: str) -> bool:
     lowered = key.lower()
+    if lowered == "identifier_last4":
+        return False
     return any(tok in lowered for tok in _SENSITIVE_KEY_TOKENS)
 
 

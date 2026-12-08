@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+import uuid
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from cryptography.fernet import Fernet
 from pydantic import ValidationError
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -17,8 +19,13 @@ from paysplit.common.config import Settings
 from paysplit.common.db import Base, create_session_factory
 from paysplit.modules.audit import models as _audit_models  # noqa: F401
 from paysplit.modules.auth import models as _auth_models  # noqa: F401
+from paysplit.modules.kyc import models as _kyc_models  # noqa: F401
+from paysplit.modules.kyc.models import TransactionLimit
+from paysplit.modules.users import models as _users_models  # noqa: F401
+from paysplit.modules.webhooks import models as _webhooks_models  # noqa: F401
 
 _DEFAULT_TEST_DB_URL = "postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test"
+TEST_FERNET_KEY = Fernet.generate_key().decode("utf-8")
 
 
 def _resolve_test_db_url() -> str:
@@ -28,6 +35,15 @@ def _resolve_test_db_url() -> str:
     try:
         return Settings().DATABASE_URL  # type: ignore[call-arg]
     except ValidationError:
+        env_path = os.path.join(os.getcwd(), ".env")
+        if os.path.isfile(env_path):
+            with open(env_path, encoding="utf-8") as fh:
+                for line in fh:
+                    stripped = line.strip()
+                    if stripped.startswith("DATABASE_URL="):
+                        val = stripped.split("=", 1)[1].strip().strip('"').strip("'")
+                        if val:
+                            return val
         return _DEFAULT_TEST_DB_URL
 
 
@@ -37,6 +53,10 @@ def make_test_settings(**overrides: Any) -> Settings:
         "APP_ENV": "test",
         "DATABASE_URL": _resolve_test_db_url(),
         "JWT_SECRET": "test-jwt-secret-key-at-least-32-bytes-01",
+        "PII_ENCRYPTION_KEY": TEST_FERNET_KEY,
+        "DOJAH_APP_ID": "test-dojah-app-id",
+        "DOJAH_API_KEY": "test-dojah-api-key",
+        "DOJAH_WEBHOOK_SECRET": "test-dojah-webhook-secret",
         "BREVO_API_KEY": "xkeysib-test-dummy-key-0001",
         "EMAIL_FROM": "PaySplit <noreply@example.com>",
         "CORS_ORIGINS": ["http://localhost:3000"],
@@ -83,8 +103,32 @@ def pg_session_factory(pg_engine) -> Iterator[sessionmaker[Session]]:
     with pg_engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE TABLE email_logs, jobs, audit_logs, one_time_tokens, "
+                "TRUNCATE TABLE provider_events, kyc_events, kyc_verifications, "
+                "user_profiles, email_logs, jobs, audit_logs, one_time_tokens, "
                 "refresh_tokens, users RESTART IDENTITY CASCADE"
             )
         )
+    with factory() as session:
+        if session.scalars(select(TransactionLimit).limit(1)).first() is None:
+            session.add_all(
+                [
+                    TransactionLimit(
+                        id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+                        tier="unverified",
+                        per_transfer_cap_kobo=0,
+                        daily_cap_kobo=0,
+                        monthly_cap_kobo=0,
+                        currency="NGN",
+                    ),
+                    TransactionLimit(
+                        id=uuid.UUID("00000000-0000-0000-0000-000000000002"),
+                        tier="verified",
+                        per_transfer_cap_kobo=50_000_000,
+                        daily_cap_kobo=200_000_000,
+                        monthly_cap_kobo=1_000_000_000,
+                        currency="NGN",
+                    ),
+                ]
+            )
+            session.commit()
     yield factory

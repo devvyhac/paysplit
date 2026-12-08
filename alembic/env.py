@@ -12,6 +12,9 @@ from paysplit.common.config import Settings
 from paysplit.common.db import Base
 from paysplit.modules.audit import models as _audit_models  # noqa: F401
 from paysplit.modules.auth import models as _auth_models  # noqa: F401
+from paysplit.modules.kyc import models as _kyc_models  # noqa: F401
+from paysplit.modules.users import models as _users_models  # noqa: F401
+from paysplit.modules.webhooks import models as _webhooks_models  # noqa: F401
 
 config = context.config
 

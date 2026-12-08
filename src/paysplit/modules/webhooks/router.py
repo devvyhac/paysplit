@@ -1,0 +1,88 @@
+"""Inbound provider webhook endpoints (E01-REQ-06, AD-4, INV-14)."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from paysplit.adapters.verification.router import VerificationRouter
+from paysplit.common.db import get_db
+from paysplit.common.errors import BadRequestError, ServiceUnavailableError, UnauthorizedError
+from paysplit.common.logging import get_logger, scrub_value
+from paysplit.modules.auth.dependencies import public_route
+from paysplit.modules.kyc import service as kyc_service
+from paysplit.modules.webhooks.models import ProviderEvent
+
+logger = get_logger(__name__)
+
+router = APIRouter(prefix="/webhooks", tags=["Webhooks"])
+
+
+@router.post("/kyc", dependencies=[Depends(public_route)])
+async def receive_kyc_webhook(
+    request: Request,
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify raw-body HMAC signature, deduplicate via provider_events, and update KYC state."""
+    raw_body = await request.body()
+    signature = (
+        request.headers.get("X-Dojah-Signature")
+        or request.headers.get("X-Webhook-Signature")
+    )
+
+    verification_router: VerificationRouter = request.app.state.verification_router
+    provider = verification_router.get_provider_by_name("dojah")
+    if provider is None:
+        raise ServiceUnavailableError(
+            code="KYC_PROVIDER_UNAVAILABLE",
+            message="KYC verification provider is not configured.",
+        )
+
+    if not provider.verify_webhook_signature(raw_body=raw_body, signature=signature):
+        logger.warning("Rejected KYC webhook with invalid HMAC signature")
+        raise UnauthorizedError(
+            code="INVALID_WEBHOOK_SIGNATURE",
+            message="Invalid webhook signature.",
+        )
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BadRequestError(
+            code="INVALID_WEBHOOK_PAYLOAD",
+            message="Webhook body must be valid JSON.",
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise BadRequestError(
+            code="INVALID_WEBHOOK_PAYLOAD",
+            message="Webhook JSON payload must be an object.",
+        )
+
+    event = provider.parse_webhook(payload=payload)
+    safe_payload = scrub_value(payload)
+    provider_event = ProviderEvent(
+        provider=event.provider,
+        event_key=event.event_key,
+        event_type=event.event_type,
+        payload=safe_payload if isinstance(safe_payload, dict) else {},
+        signature_valid=True,
+        processed_at=datetime.now(UTC),
+    )
+
+    try:
+        with session.begin_nested():
+            session.add(provider_event)
+            session.flush()
+    except IntegrityError:
+        session.rollback()
+        return {"status": "ok", "duplicate": True}
+
+    kyc_service.apply_webhook_event(session, event=event)
+    session.commit()
+    return {"status": "ok", "duplicate": False}

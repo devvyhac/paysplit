@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
+from cryptography.fernet import Fernet
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -36,6 +37,14 @@ class Settings(BaseSettings):
     EMAIL_VERIFY_TOKEN_TTL_MINUTES: int = Field(default=60, ge=5, le=1440)
     PASSWORD_RESET_TOKEN_TTL_MINUTES: int = Field(default=30, ge=5, le=1440)
     FRONTEND_BASE_URL: str = "http://localhost:3000"
+    PII_ENCRYPTION_KEY: str = Field(min_length=1)
+
+    # KYC (Dojah Sandbox)
+    DOJAH_APP_ID: str = ""
+    DOJAH_API_KEY: str = ""
+    DOJAH_WEBHOOK_SECRET: str = ""
+    DOJAH_BASE_URL: str = "https://sandbox.dojah.io"
+    DOJAH_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
 
     # Email (Brevo)
     BREVO_API_KEY: str = Field(min_length=1)
@@ -57,11 +66,20 @@ class Settings(BaseSettings):
     WORKER_POLL_MAX_SECONDS: float = Field(default=60.0, gt=0.0)
     WORKER_MAX_ATTEMPTS: int = Field(default=5, ge=1)
 
-    @field_validator("DATABASE_URL", "JWT_SECRET", "BREVO_API_KEY")
+    @field_validator("DATABASE_URL", "JWT_SECRET", "BREVO_API_KEY", "PII_ENCRYPTION_KEY")
     @classmethod
     def _reject_blank(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("must not be blank")
+        return value
+
+    @field_validator("PII_ENCRYPTION_KEY")
+    @classmethod
+    def _validate_fernet_key(cls, value: str) -> str:
+        try:
+            Fernet(value.encode("utf-8"))
+        except Exception as exc:
+            raise ValueError("PII_ENCRYPTION_KEY must be a valid Fernet key") from exc
         return value
 
     @property

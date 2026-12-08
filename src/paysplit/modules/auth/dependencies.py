@@ -32,6 +32,7 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/auth/logout"),
         ("POST", "/api/v1/auth/forgot-password"),
         ("POST", "/api/v1/auth/reset-password"),
+        ("POST", "/api/v1/webhooks/kyc"),
     }
 )
 
