@@ -375,7 +375,10 @@ const LiveKycOnboardingPage: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     customerApi.getKyc().then((result) => {
-      if (!cancelled) setStatus(result);
+      if (!cancelled) {
+        setStatus(result);
+        if (result.id_type === 'nin' || result.id_type === 'bvn') setIdType(result.id_type);
+      }
     }).catch((reason: unknown) => {
       if (!cancelled) setError(customerError(reason, 'Could not load your verification status.'));
     }).finally(() => {
@@ -404,18 +407,24 @@ const LiveKycOnboardingPage: React.FC = () => {
 
   const action = status?.next_action;
   const starting = action === 'start_kyc' || action === 'restart_kyc';
+  const needsSelfie = action === 'submit_liveness' || (starting && idType === 'bvn');
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (starting) void request(() => customerApi.startKyc(idType, identifier.trim()));
+    if (starting && !needsSelfie) void request(() => customerApi.startKyc(idType, identifier.trim()));
     if (action === 'submit_code') void request(() => customerApi.submitCode(code.trim()));
-    if (action === 'submit_liveness') {
+    if (needsSelfie) {
       const selfie = new FormData(event.currentTarget).get('selfie');
       if (!(selfie instanceof File) || !selfie.size) return;
       if (selfie.size > 3_749_950) {
         setError('Choose a selfie smaller than 3.75 MB.');
         return;
       }
-      void request(async () => customerApi.submitLiveness(await readSelfie(selfie)));
+      void request(async () => {
+        const image = await readSelfie(selfie);
+        return starting
+          ? customerApi.startKyc(idType, identifier.trim(), image)
+          : customerApi.submitLiveness(image);
+      });
     }
   };
 
@@ -453,8 +462,8 @@ const LiveKycOnboardingPage: React.FC = () => {
                 <input className={fieldClass} value={code} onChange={(event) => setCode(event.target.value)}
                   required minLength={4} maxLength={12} autoComplete="one-time-code" />
               </label>}
-              {action === 'submit_liveness' && <label className="block text-sm">Selfie
-                <input key={status?.verification_id ?? ''} className={fieldClass} type="file" name="selfie" accept="image/*" capture="user" required />
+              {needsSelfie && <label className="block text-sm">Selfie
+                <input key={status?.verification_id ?? ''} className={fieldClass} type="file" name="selfie" accept="image/jpeg,image/png" capture="user" required />
               </label>}
               <button className={actionClass} type="submit">
                 {starting ? 'Start verification' : action === 'submit_code' ? 'Submit code' : 'Submit selfie'}

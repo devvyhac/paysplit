@@ -54,6 +54,7 @@ class FakeVerificationAdapter:
         first_name: str,
         last_name: str,
         phone: str | None = None,
+        selfie_image: str | None = None,
     ) -> VerificationStartResult:
         self.calls.append("start_kyc")
         ref = f"fake_ref_{uuid.uuid4().hex[:10]}"

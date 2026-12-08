@@ -54,6 +54,15 @@ def _latest_verification(session: Session, user_id: uuid.UUID) -> KycVerificatio
     return session.scalars(stmt).first()
 
 
+def _can_retry_standalone_lookup(ver: KycVerification) -> bool:
+    return (
+        ver.provider == "didit"
+        and ver.provider_reference is None
+        and ver.overall_status == KycStatus.PENDING_REVIEW.value
+        and ver.identity_status == StepStatus.PENDING.value
+    )
+
+
 def _to_status_response(ver: KycVerification | None) -> KycStatusResponse:
     if ver is None:
         return KycStatusResponse(
@@ -74,7 +83,10 @@ def _to_status_response(ver: KycVerification | None) -> KycStatusResponse:
         identity_status=ver.identity_status,
         liveness_status=ver.liveness_status,
         tier=ver.tier,
-        next_action=derive_next_action(overall, ver.identity_status, ver.liveness_status),
+        next_action=(
+            "restart_kyc" if _can_retry_standalone_lookup(ver)
+            else derive_next_action(overall, ver.identity_status, ver.liveness_status)
+        ),
         failure_reason=ver.failure_reason,
     )
 
@@ -85,6 +97,25 @@ def _raise_for_verification_error(exc: VerificationError) -> AppError:
         code=exc.code,
         message=exc.message,
     )
+
+
+def _check_can_start(existing: KycVerification | None) -> None:
+    if existing is not None and existing.overall_status == KycStatus.APPROVED.value:
+        raise ConflictError(
+            code="KYC_ALREADY_APPROVED",
+            message="KYC verification is already approved.",
+        )
+    if existing is None or _can_retry_standalone_lookup(existing):
+        return
+    if existing.overall_status in {
+        KycStatus.IN_PROGRESS.value,
+        KycStatus.PENDING_REVIEW.value,
+        KycStatus.ACTION_REQUIRED.value,
+    }:
+        raise ConflictError(
+            code="KYC_IN_PROGRESS",
+            message="A KYC verification is already in progress.",
+        )
 
 
 def start_kyc(
@@ -109,20 +140,7 @@ def start_kyc(
                 details={"next_step": "complete_profile"},
             )
         existing = _latest_verification(session, user.id)
-        if existing is not None and existing.overall_status == KycStatus.APPROVED.value:
-            raise ConflictError(
-                code="KYC_ALREADY_APPROVED",
-                message="KYC verification is already approved.",
-            )
-        if existing is not None and existing.overall_status in {
-            KycStatus.IN_PROGRESS.value,
-            KycStatus.PENDING_REVIEW.value,
-            KycStatus.ACTION_REQUIRED.value,
-        }:
-            raise ConflictError(
-                code="KYC_IN_PROGRESS",
-                message="A KYC verification is already in progress.",
-            )
+        _check_can_start(existing)
         try:
             provider = verification_router.get_provider(profile.country)
         except VerificationError as exc:
@@ -141,6 +159,7 @@ def start_kyc(
             first_name=first_name,
             last_name=last_name,
             phone=phone,
+            selfie_image=payload.selfie_image,
         )
     except VerificationError as exc:
         raise _raise_for_verification_error(exc) from exc
@@ -149,6 +168,8 @@ def start_kyc(
     last4 = payload.identifier[-4:]
 
     with session_factory() as session:
+        session.execute(select(User.id).where(User.id == user_id).with_for_update())
+        _check_can_start(_latest_verification(session, user_id))
         ver = KycVerification(
             user_id=user_id,
             provider=result.provider,
@@ -159,7 +180,7 @@ def start_kyc(
             identifier_last4=last4,
             identity_status=result.identity_status,
             liveness_status=result.liveness_status,
-            tier="unverified",
+            tier="verified" if result.overall_status == KycStatus.APPROVED else "unverified",
             failure_reason=result.failure_reason,
         )
         session.add(ver)
@@ -333,7 +354,7 @@ def start_liveness(
                 code="KYC_IDENTITY_NOT_PASSED",
                 message="Identity verification must pass before submitting liveness.",
             )
-        if not ver.provider_reference:
+        if not ver.provider_reference and ver.provider != "didit":
             raise BadRequestError(
                 code="KYC_INVALID_STATE",
                 message="Verification is missing a provider reference.",
@@ -374,12 +395,13 @@ def start_liveness(
             return _to_status_response(ver)
 
         ver.liveness_status = liveness_result.liveness_status
-        # Never mark overall_status as approved from liveness submission alone;
-        # confirmation arrives via signed webhook or provider status query.
-        if liveness_result.overall_status == KycStatus.APPROVED:
+        standalone = ver.provider == "didit" and ver.provider_reference is None
+        if liveness_result.overall_status == KycStatus.APPROVED and not standalone:
             ver.overall_status = KycStatus.PENDING_REVIEW.value
         else:
             ver.overall_status = liveness_result.overall_status.value
+        if ver.overall_status == KycStatus.APPROVED.value:
+            ver.tier = "verified"
         ver.failure_reason = liveness_result.failure_reason
 
         session.add(
@@ -422,7 +444,10 @@ def apply_webhook_event(
 
     ver = session.scalars(
         select(KycVerification)
-        .where(KycVerification.provider_reference == event.provider_reference)
+        .where(
+            KycVerification.provider_reference == event.provider_reference,
+            KycVerification.provider == event.provider,
+        )
         .with_for_update()
     ).first()
     if ver is None:

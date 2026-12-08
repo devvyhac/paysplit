@@ -39,8 +39,8 @@ export const customerApi = {
     apiClient.patch<Customer>('/me', { first_name, last_name }),
   saveProfile: (profile: Profile) => apiClient.put<Profile>('/me/profile', profile),
   getKyc: () => apiClient.get<KycStatus>('/kyc/status'),
-  startKyc: (id_type: 'bvn' | 'nin', identifier: string) =>
-    apiClient.post<KycStatus>('/kyc/start', { id_type, identifier }),
+  startKyc: (id_type: 'bvn' | 'nin', identifier: string, selfie_image?: string) =>
+    apiClient.post<KycStatus>('/kyc/start', { id_type, identifier, selfie_image }),
   submitCode: (code: string) => apiClient.post<KycStatus>('/kyc/submit-code', { code }),
   submitLiveness: (selfie_image: string) =>
     apiClient.post<KycStatus>('/kyc/liveness', { selfie_image }),

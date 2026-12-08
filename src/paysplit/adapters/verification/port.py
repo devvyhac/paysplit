@@ -31,7 +31,7 @@ class VerificationStartResult:
     """Result of initiating identity verification with a provider."""
 
     provider: str
-    provider_reference: str
+    provider_reference: str | None
     identity_status: str
     liveness_status: str
     overall_status: KycStatus
@@ -58,7 +58,7 @@ class VerificationLivenessResult:
     """Result of submitting a selfie/liveness check."""
 
     provider: str
-    provider_reference: str
+    provider_reference: str | None
     liveness_status: str
     overall_status: KycStatus
     failure_reason: str | None = None
@@ -107,6 +107,7 @@ class VerificationProvider(Protocol):
         first_name: str,
         last_name: str,
         phone: str | None = None,
+        selfie_image: str | None = None,
     ) -> VerificationStartResult:
         """Initiate identity verification (e.g. BVN or NIN)."""
         ...
@@ -123,7 +124,7 @@ class VerificationProvider(Protocol):
     def start_liveness(
         self,
         *,
-        provider_reference: str,
+        provider_reference: str | None,
         selfie_image: str,
     ) -> VerificationLivenessResult:
         """Submit selfie/liveness payload to the provider."""

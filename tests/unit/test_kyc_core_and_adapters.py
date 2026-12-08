@@ -119,68 +119,15 @@ def test_verification_router_routes_ng_and_rejects_unsupported_country() -> None
 
 
 def test_didit_adapter_httpx_and_hmac_verification() -> None:
-    seen_requests: list[tuple[str, str, dict[str, object] | None, str | None]] = []
-
     def _handler(request: httpx.Request) -> httpx.Response:
-        body_json = json.loads(request.content.decode("utf-8")) if request.content else None
-        seen_requests.append(
-            (
-                request.method,
-                request.url.path,
-                body_json,
-                request.headers.get("x-api-key"),
-            )
-        )
-        if request.url.path == "/v3/database-validation/":
-            return httpx.Response(
-                200,
-                json={"session_id": "didit_sess_1", "status": "Approved"},
-            )
-        if request.url.path == "/v3/liveness/":
-            return httpx.Response(
-                200,
-                json={"session_id": "didit_sess_1", "status": "Pending"},
-            )
-        if request.url.path == "/v3/session/didit_sess_1/decision/":
-            return httpx.Response(
-                200,
-                json={"session_id": "didit_sess_1", "status": "Approved"},
-            )
-        return httpx.Response(404, json={"error": "not found"})
+        assert request.url.path == "/v3/session/didit_sess_1/decision/"
+        return httpx.Response(200, json={"session_id": "didit_sess_1", "status": "Approved"})
 
-    client = httpx.Client(transport=httpx.MockTransport(_handler))
     adapter = DiditVerificationAdapter(
         api_key="key-123",
         webhook_secret="whsec-123",
-        client=client,
+        client=httpx.Client(transport=httpx.MockTransport(_handler)),
     )
-
-    start_res = adapter.start_kyc(
-        user_id="user-1",
-        id_type="bvn",
-        identifier="22233344455",
-        first_name="Ada",
-        last_name="Okafor",
-    )
-    assert start_res.provider == "didit"
-    assert start_res.provider_reference == "didit_sess_1"
-    assert start_res.identity_status == StepStatus.PASSED.value
-    assert start_res.overall_status == KycStatus.IN_PROGRESS
-    assert seen_requests[0][0] == "POST"
-    assert seen_requests[0][1] == "/v3/database-validation/"
-    assert seen_requests[0][2] == {
-        "issuing_state": "NGA",
-        "vendor_data": "user-1",
-        "nga_bank_verification_number": "22233344455",
-    }
-    assert seen_requests[0][3] == "key-123"
-
-    live_res = adapter.start_liveness(
-        provider_reference="didit_sess_1",
-        selfie_image="data:image/jpeg;base64,/9j/4AAQSkZJRg==",
-    )
-    assert live_res.liveness_status == StepStatus.PENDING_REVIEW.value
-    assert live_res.overall_status == KycStatus.PENDING_REVIEW
 
     status_res = adapter.get_status(provider_reference="didit_sess_1")
     assert status_res.overall_status == KycStatus.APPROVED
@@ -214,6 +161,13 @@ def test_didit_adapter_httpx_and_hmac_verification() -> None:
             "status": "Approved",
         }
     )
+    standalone_event = adapter.parse_webhook(payload={
+        "status": "Approved",
+        "request_id": "req_lookup",
+        "reference_id": "req_lookup",
+    })
+    assert not standalone_event.provider_reference
+
     assert parsed_wh.provider == "didit"
     assert parsed_wh.event_key == "wh_didit_1"
     assert parsed_wh.event_type == "status.updated"
@@ -221,52 +175,6 @@ def test_didit_adapter_httpx_and_hmac_verification() -> None:
     assert parsed_wh.identity_status is None
     assert parsed_wh.liveness_status == StepStatus.PASSED.value
     assert parsed_wh.overall_status == KycStatus.APPROVED
-
-
-def test_didit_adapter_start_kyc_marks_failed_on_declined_or_rejected_entity() -> None:
-    def _handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content.decode("utf-8"))
-        if "nga_bank_verification_number" in body:
-            return httpx.Response(
-                200,
-                json={
-                    "session_id": "ref_fail_1",
-                    "status": "Declined",
-                    "message": "Bad BVN",
-                },
-            )
-        return httpx.Response(
-            200,
-            json={"session_id": "ref_fail_2", "status": "rejected"},
-        )
-
-    client = httpx.Client(transport=httpx.MockTransport(_handler))
-    adapter = DiditVerificationAdapter(
-        api_key="key-123",
-        webhook_secret="whsec-123",
-        client=client,
-    )
-
-    res_bvn = adapter.start_kyc(
-        user_id="u1",
-        id_type="bvn",
-        identifier="22233344455",
-        first_name="Ada",
-        last_name="Okafor",
-    )
-    assert res_bvn.identity_status == StepStatus.FAILED.value
-    assert res_bvn.overall_status == KycStatus.REJECTED
-    assert res_bvn.failure_reason == "Bad BVN"
-
-    res_nin = adapter.start_kyc(
-        user_id="u1",
-        id_type="nin",
-        identifier="12345678901",
-        first_name="Ada",
-        last_name="Okafor",
-    )
-    assert res_nin.identity_status == StepStatus.FAILED.value
-    assert res_nin.overall_status == KycStatus.REJECTED
 
 
 def test_mask_identifier_zero_visible_and_pending_next_action() -> None:
@@ -283,7 +191,7 @@ def test_didit_adapter_error_mapping_non_json_and_webhook_statuses() -> None:
     with pytest.raises(VerificationError) as exc_cfg:
         unconfigured.start_kyc(
             user_id="u1",
-            id_type="bvn",
+            id_type="nin",
             identifier="22233344455",
             first_name="Ada",
             last_name="Okafor",
@@ -329,3 +237,98 @@ def test_didit_adapter_error_mapping_non_json_and_webhook_statuses() -> None:
         payload={"webhook_id": "w2", "session_id": "s1", "status": "reverification_required"}
     )
     assert reverify.overall_status == KycStatus.REVERIFICATION_REQUIRED
+
+@pytest.mark.parametrize("id_type, liveness_http", [
+    ("nin", 200), ("bvn", 200), ("bvn", 503),
+])
+@pytest.mark.parametrize("status,match,outcome", [
+    ("Approved", "full_match", "MATCH"),
+    ("Declined", "no_match", "NO_MATCH"),
+    ("In Review", "partial_match", "PARTIAL_MATCH"),
+    ("Approved", "full_match", "PARTIAL_MATCH"),
+])
+def test_didit_nigeria_multipart(id_type, liveness_http, status, match, outcome):
+    from email.parser import BytesParser
+    from email.policy import default
+
+    service = {"nin": "nga_national_id", "bvn": "nga_bank_verification_number"}[id_type]
+    calls = []
+
+    def handler(request):
+        assert request.method == "POST"
+        assert request.headers["x-api-key"] == "sandbox"
+        header = f"Content-Type: {request.headers['content-type']}\r\n\r\n"
+        message = BytesParser(policy=default).parsebytes(header.encode() + request.content)
+        assert message.get_content_type() == "multipart/form-data"
+        parts = {part.get_param("name", header="content-disposition"): part
+                 for part in message.iter_parts()}
+        calls.append(request.url.path)
+        if request.url.path == "/v3/passive-liveness/":
+            assert set(parts) == {"user_image", "save_api_request"}
+            assert parts["save_api_request"].get_content() == "false"
+            assert parts["user_image"].get_payload(decode=True) == b"test selfie"
+            return httpx.Response(liveness_http, json={"liveness": {"status": "Approved"}})
+        assert request.url.path == "/v3/database-validation/"
+        expected = {
+            "issuing_state": "NGA", "services": service, "vendor_data": "customer",
+            "save_api_request": "false",
+        }
+        if id_type == "nin":
+            expected.update(national_id="00000000001", first_name="Ada", last_name="Okafor")
+        else:
+            expected["bvn"] = "00000000001"
+            selfie = parts.pop("selfie")
+            assert selfie.get_filename() == "selfie.png"
+            assert selfie.get_content_type() == "image/png"
+            assert selfie.get_payload(decode=True) == b"test selfie"
+        assert {name: part.get_content() for name, part in parts.items()} == expected
+        return httpx.Response(200, json={
+            "request_id": "req_lookup",
+            "database_validation": {
+                "status": status, "match_type": match,
+                "validations": (
+                    {"identification_number": "full_match", "full_name": "full_match"}
+                    if outcome == "MATCH"
+                    else [{"service_id": service, "outcome_code": outcome}]
+                ),
+            },
+        })
+
+    adapter = DiditVerificationAdapter(
+        api_key="sandbox", webhook_secret="secret",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    result = adapter.start_kyc(
+        user_id="customer", id_type=id_type, identifier="00000000001",
+        first_name="Ada", last_name="Okafor",
+        selfie_image="data:image/png;base64,dGVzdCBzZWxmaWU=" if id_type == "bvn" else None,
+    )
+    assert result.provider_reference is None
+    if outcome == "MATCH":
+        assert result.identity_status == StepStatus.PASSED
+        assert result.overall_status == (
+            KycStatus.APPROVED if id_type == "bvn" and liveness_http == 200
+            else KycStatus.IN_PROGRESS
+        )
+        assert len(calls) == (2 if id_type == "bvn" else 1)
+    else:
+        assert len(calls) == 1
+        assert result.overall_status == (
+            KycStatus.REJECTED if outcome == "NO_MATCH" else KycStatus.PENDING_REVIEW
+        )
+
+def test_didit_bvn_requires_selfie_before_contacting_provider():
+    def handler(request):
+        pytest.fail("A lookup without a selfie must not reach Didit")
+
+    adapter = DiditVerificationAdapter(
+        api_key="sandbox", webhook_secret="secret",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(VerificationError) as error:
+        adapter.start_kyc(
+            user_id="customer", id_type="bvn", identifier="00000000001",
+            first_name="Ada", last_name="Okafor",
+        )
+    assert error.value.code == "KYC_INVALID_SELFIE"
+    assert error.value.status_code == 422

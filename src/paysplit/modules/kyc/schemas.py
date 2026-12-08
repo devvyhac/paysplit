@@ -17,6 +17,8 @@ class StartKycRequest(BaseRequest):
     id_type: Literal["bvn", "nin"]
     identifier: str = Field(min_length=11, max_length=11)
 
+    selfie_image: str | None = Field(default=None, min_length=10, max_length=5_000_000)
+
     @field_validator("identifier")
     @classmethod
     def _validate_identifier(cls, value: str) -> str:

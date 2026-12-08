@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
-import uuid
 from typing import Any
 
 import httpx
@@ -69,7 +69,6 @@ class DiditVerificationAdapter:
         return {
             "x-api-key": self._api_key,
             "Accept": "application/json",
-            "Content-Type": "application/json",
         }
 
     def _request(
@@ -78,7 +77,7 @@ class DiditVerificationAdapter:
         path: str,
         *,
         params: dict[str, str] | None = None,
-        json_body: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         url = f"{self._base_url}{path}"
         headers = self._headers()
@@ -89,7 +88,7 @@ class DiditVerificationAdapter:
                     url,
                     headers=headers,
                     params=params,
-                    json=json_body,
+                    files=files,
                     timeout=self._timeout,
                 )
             else:
@@ -99,7 +98,7 @@ class DiditVerificationAdapter:
                         url,
                         headers=headers,
                         params=params,
-                        json=json_body,
+                        files=files,
                     )
         except httpx.TimeoutException as exc:
             logger.warning("Didit request timed out for %s %s", method, path)
@@ -160,68 +159,78 @@ class DiditVerificationAdapter:
         first_name: str,
         last_name: str,
         phone: str | None = None,
+        selfie_image: str | None = None,
     ) -> VerificationStartResult:
         """Submit Nigerian BVN or NIN database validation to Didit without logging raw PII."""
-        normalized_type = id_type.lower()
-        payload: dict[str, Any] = {
-            "issuing_state": "NGA",
-            "vendor_data": user_id,
+        fields: dict[str, Any] = {
+            "issuing_state": (None, "NGA"),
+            "vendor_data": (None, user_id),
+            "save_api_request": (None, "false"),
         }
-        if normalized_type == "bvn":
-            payload["nga_bank_verification_number"] = identifier
-        elif normalized_type == "nin":
-            payload["nga_national_id"] = identifier
+        if id_type.lower() == "nin":
+            service = "nga_national_id"
+            fields.update(national_id=(None, identifier), first_name=(None, first_name),
+                          last_name=(None, last_name))
+        elif id_type.lower() == "bvn":
+            service = "nga_bank_verification_number"
+            fields.update(bvn=(None, identifier), selfie=self._selfie_part(selfie_image))
         else:
             raise VerificationError(
                 code="UNSUPPORTED_ID_TYPE",
-                message=f"Unsupported identity type '{id_type}'.",
+                message="Unsupported identity type.",
                 status_code=422,
             )
-
-        data = self._request("POST", "/v3/database-validation/", json_body=payload)
-        db_val = (
-            data.get("database_validation")
-            if isinstance(data.get("database_validation"), dict)
-            else data
+        fields["services"] = (None, service)
+        data = self._request("POST", "/v3/database-validation/", files=fields)
+        result = data.get("database_validation")
+        if not isinstance(result, dict):
+            raise VerificationError(code="KYC_PROVIDER_ERROR", message="Invalid provider result.")
+        validations = result.get("validations")
+        outcome = next(
+            (item.get("outcome_code") for item in validations
+             if isinstance(item, dict) and item.get("service_id") == service),
+            None,
+        ) if isinstance(validations, list) else None
+        fields_match = (
+            isinstance(validations, dict)
+            and validations.get("identification_number") == "full_match"
+            and (service != "nga_national_id" or validations.get("full_name") == "full_match")
         )
-        provider_ref = str(
-            data.get("session_id")
-            or db_val.get("session_id")
-            or db_val.get("reference_id")
-            or data.get("reference_id")
-            or f"didit_{user_id}_{uuid.uuid4().hex[:12]}"
-        )
-        raw_provider_status = str(
-            db_val.get("status") or data.get("status") or "pending"
-        )
-        mapped = _normalize_didit_status(raw_provider_status)
-        failure_reason: str | None = None
-
-        if mapped == "failed" or db_val.get("valid") is False:
+        status = result.get("status")
+        match = result.get("match_type")
+        failure_reason = None
+        liveness_status = StepStatus.NOT_STARTED.value
+        if status == "Declined" or match == "no_match" or outcome == "NO_MATCH":
             identity_status = StepStatus.FAILED.value
-            mapped = "failed"
-            failure_reason = str(
-                db_val.get("message")
-                or db_val.get("failure_reason")
-                or data.get("message")
-                or "Identity verification failed."
-            )
-        elif mapped == "verified":
+            failure_reason = "Identity details did not match."
+        elif (
+            status == "Approved" and match == "full_match" and (fields_match or outcome == "MATCH")
+        ):
             identity_status = StepStatus.PASSED.value
+            if service == "nga_bank_verification_number" and selfie_image:
+                try:
+                    liveness = self.start_liveness(
+                        provider_reference=None, selfie_image=selfie_image
+                    )
+                except VerificationError as exc:
+                    failure_reason = exc.message
+                else:
+                    liveness_status = liveness.liveness_status
+                    failure_reason = liveness.failure_reason
         else:
             identity_status = StepStatus.PENDING.value
-
-        liveness_status = StepStatus.NOT_STARTED.value
+            liveness_status = StepStatus.PENDING_REVIEW.value
+            failure_reason = "Identity details could not be confirmed. Check them and try again."
         overall = derive_overall_status(identity_status, liveness_status)
         return VerificationStartResult(
             provider=self.provider_name,
-            provider_reference=provider_ref,
+            provider_reference=None,
             identity_status=identity_status,
             liveness_status=liveness_status,
             overall_status=overall,
             requires_code=False,
             failure_reason=failure_reason,
-            raw_status=mapped,
+            raw_status=identity_status,
         )
 
     def submit_code(
@@ -243,36 +252,51 @@ class DiditVerificationAdapter:
             raw_status=status_result.raw_status,
         )
 
+    @staticmethod
+    def _selfie_part(image: str | None) -> tuple[str, bytes, str]:
+        header, _, payload = (image or "").partition(",")
+        formats = {"data:image/jpeg;base64": "jpeg", "data:image/png;base64": "png"}
+        try:
+            extension = formats[header]
+            content = base64.b64decode(payload, validate=True)
+            if not content:
+                raise ValueError("Empty selfie")
+        except (KeyError, ValueError):
+            raise VerificationError(
+                code="KYC_INVALID_SELFIE", message="Choose a JPEG or PNG selfie.", status_code=422
+            ) from None
+        return f"selfie.{extension}", content, f"image/{extension}"
+
     def start_liveness(
         self,
         *,
-        provider_reference: str,
+        provider_reference: str | None,
         selfie_image: str,
     ) -> VerificationLivenessResult:
-        """Submit passive liveness check to Didit without logging raw selfie/PII."""
+        """Run standalone passive liveness without a session reference."""
         data = self._request(
-            "POST",
-            "/v3/liveness/",
-            json_body={"session_id": provider_reference, "image": selfie_image},
+            "POST", "/v3/passive-liveness/",
+            files={
+                "user_image": self._selfie_part(selfie_image),
+                "save_api_request": (None, "false"),
+            },
         )
-        liveness_obj = data.get("liveness") if isinstance(data.get("liveness"), dict) else data
-        raw_provider_status = str(
-            liveness_obj.get("status") or data.get("status") or "pending"
-        )
-        mapped = _normalize_didit_status(raw_provider_status)
-        failure_reason: str | None = None
-
-        if mapped == "verified":
-            liveness_status = StepStatus.PASSED.value
-        elif mapped == "failed":
-            liveness_status = StepStatus.FAILED.value
-            failure_reason = str(
-                liveness_obj.get("message")
-                or liveness_obj.get("failure_reason")
-                or "Liveness verification failed."
+        liveness = data.get("liveness")
+        if not isinstance(liveness, dict) or not isinstance(liveness.get("status"), str):
+            raise VerificationError(
+                code="KYC_PROVIDER_ERROR", message="Invalid provider liveness result."
             )
+        status = liveness["status"]
+        failure_reason = None
+        if status == "Approved":
+            liveness_status = StepStatus.PASSED.value
+        elif status == "Declined":
+            liveness_status = StepStatus.FAILED.value
+            failure_reason = "Liveness verification failed."
         else:
-            liveness_status = StepStatus.PENDING_REVIEW.value
+            raise VerificationError(
+                code="KYC_PROVIDER_ERROR", message="Liveness could not be confirmed. Try again."
+            )
 
         overall = derive_overall_status(StepStatus.PASSED.value, liveness_status)
         return VerificationLivenessResult(
@@ -281,7 +305,7 @@ class DiditVerificationAdapter:
             liveness_status=liveness_status,
             overall_status=overall,
             failure_reason=failure_reason,
-            raw_status=mapped,
+            raw_status=liveness_status,
         )
 
     def get_status(
@@ -291,7 +315,8 @@ class DiditVerificationAdapter:
     ) -> VerificationStatusResult:
         """Query verification session decision from Didit."""
         data = self._request("GET", f"/v3/session/{provider_reference}/decision/")
-        decision = data.get("decision") if isinstance(data.get("decision"), dict) else data
+        nested_decision = data.get("decision")
+        decision = nested_decision if isinstance(nested_decision, dict) else data
         raw_provider_status = str(
             decision.get("status") or data.get("status") or "pending"
         )
@@ -373,18 +398,17 @@ class DiditVerificationAdapter:
         payload: dict[str, Any],
     ) -> VerificationWebhookEvent:
         """Map a verified Didit webhook payload into a normalized event."""
-        decision = payload.get("decision") if isinstance(payload.get("decision"), dict) else None
-        data = (
-            decision
-            if decision is not None
-            else (payload.get("data") if isinstance(payload.get("data"), dict) else payload)
-        )
+        decision = payload.get("decision")
+        event_data = payload.get("data")
+        if isinstance(decision, dict):
+            data = decision
+        elif isinstance(event_data, dict):
+            data = event_data
+        else:
+            data = payload
         provider_reference = str(
             payload.get("session_id")
             or data.get("session_id")
-            or data.get("reference_id")
-            or payload.get("reference_id")
-            or payload.get("verification_id")
             or ""
         )
         event_type = str(
