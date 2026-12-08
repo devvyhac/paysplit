@@ -3,7 +3,7 @@ title: 'Project baseline, rotating JWT auth, email verification & security tests
 type: feature
 ticket: '1'
 created: '2026-12-07'
-status: built
+status: done
 baseline_revision: '1c276f7404356779e7120f9185ae6f7065fb7ef4'
 route: full
 route_source: auto
