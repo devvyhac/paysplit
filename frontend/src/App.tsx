@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { TopNavbar } from './components/layout/TopNavbar';
 import { AccountDetailsModal } from './components/modals/AccountDetailsModal';
@@ -26,7 +26,10 @@ const AuthLoading: React.FC = () => (
 
 const AppShell: React.FC = () => {
   const { state, setAuth, updateProfile } = useAppState();
-  const [accountDetailsOpen, setAccountDetailsOpen] = useState(false);
+  const { key: viewKey } = useLocation();
+  const accountView = JSON.stringify([state.user.id, state.isDemoSession, viewKey]);
+  const [openAccountView, setOpenAccountView] = useState<string | null>(null);
+  const openAccountDetails = () => setOpenAccountView(accountView);
   const [authChecked, setAuthChecked] = useState(false);
 
   // Check auth status on mount if we have tokens
@@ -54,9 +57,6 @@ const AppShell: React.FC = () => {
                 memberSince: new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
                 kycStatus: 'UNVERIFIED',
                 tierLabel: 'Tier 0 (Unverified)',
-                dvaBankName: 'Providus Bank / PaySplit',
-                dvaAccountNumber: '',
-                dvaAccountName: `${user.first_name} ${user.last_name}`,
                 employerName: '',
                 monthlySalaryKobo: 0,
                 expectedPaydayDay: 25,
@@ -91,6 +91,10 @@ const AppShell: React.FC = () => {
     return () => { mounted = false; clearTimeout(timeoutId); };
   }, [setAuth, updateProfile, state.isAuthenticated, state.isDemoSession]);
 
+  useEffect(() => {
+    setOpenAccountView(null);
+  }, [accountView, state.isAuthenticated]);
+
   if (!authChecked) {
     return <AuthLoading />;
   }
@@ -108,14 +112,14 @@ const AppShell: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#FBFDFF]">
-      <TopNavbar onOpenPayIn={() => setAccountDetailsOpen(true)} />
+      <TopNavbar onOpenAccountDetails={openAccountDetails} />
       <Routes>
         <Route path="/auth" element={<Navigate to="/dashboard" replace />} />
         <Route path="/verify-email" element={<AuthPage />} />
         <Route path="/reset-password" element={<AuthPage />} />
         <Route
           path="/dashboard"
-          element={<DashboardPage onOpenAccountDetails={() => setAccountDetailsOpen(true)} />}
+          element={<DashboardPage onOpenAccountDetails={openAccountDetails} />}
         />
         <Route path="/kyc" element={<KycOnboardingPage />} />
         <Route path="/transactions" element={<TransactionsPage />} />
@@ -124,20 +128,23 @@ const AppShell: React.FC = () => {
         <Route path="/destinations/beneficiary/:id" element={<BeneficiaryDetailPage />} />
         <Route
           path="/split-rules"
-          element={<SplitRulesPage onOpenAccountDetails={() => setAccountDetailsOpen(true)} />}
+          element={<SplitRulesPage onOpenAccountDetails={openAccountDetails} />}
         />
         <Route path="/analytics" element={<AnalyticsPage />} />
         <Route
           path="/profile"
-          element={<ProfileSettingsPage onOpenAccountDetails={() => setAccountDetailsOpen(true)} />}
+          element={<ProfileSettingsPage onOpenAccountDetails={openAccountDetails} />}
         />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
 
-      <AccountDetailsModal
-        open={accountDetailsOpen}
-        onClose={() => setAccountDetailsOpen(false)}
-      />
+      {openAccountView === accountView && (
+        <AccountDetailsModal
+          key={accountView}
+          demo={Boolean(state.isDemoSession)}
+          onClose={() => setOpenAccountView(null)}
+        />
+      )}
     </div>
   );
 };

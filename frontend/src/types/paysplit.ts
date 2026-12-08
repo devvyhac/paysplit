@@ -18,9 +18,6 @@ export interface UserProfile {
   kycIdType?: NigerianIdType;
   kycLast4?: string;
   tierLabel: string;
-  dvaBankName: string;
-  dvaAccountNumber: string;
-  dvaAccountName: string;
   employerName: string;
   monthlySalaryKobo: number;
   expectedPaydayDay: number;

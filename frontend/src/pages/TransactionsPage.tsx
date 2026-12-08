@@ -105,7 +105,7 @@ export const TransactionsPage: React.FC = () => {
         {rows.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 py-14 text-center">
             <p className="text-sm font-semibold text-slate-800">No matching transactions</p>
-            <p className="mt-1 text-xs text-slate-500">Try clearing your filter or simulate a salary pay-in.</p>
+            <p className="mt-1 text-xs text-slate-500">Try clearing your filters to see more transactions.</p>
           </div>
         ) : (
           <div className="overflow-x-auto">

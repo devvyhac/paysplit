@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ChevronRight, Eye, EyeOff } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAppState } from '../../context/AppStateContext';
-import { formatKobo, maskAccountNumber } from '../../lib/money';
+import { formatKobo } from '../../lib/money';
 
 interface KpiRowProps {
   onOpenAccountDetails: () => void;
@@ -56,15 +56,12 @@ export const KpiRow: React.FC<KpiRowProps> = ({ onOpenAccountDetails }) => {
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-          <span>
-            {maskAccountNumber(state.user.dvaAccountNumber)} {state.user.firstName} {state.user.lastName}
-          </span>
           <button
             type="button"
             onClick={onOpenAccountDetails}
             className="font-medium text-[#24A0ED] hover:underline"
           >
-            View Account Details / Simulate Pay-In
+            Salary Account Setup
           </button>
         </div>
       </div>

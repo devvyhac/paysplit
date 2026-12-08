@@ -4,10 +4,10 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { useAppState } from '../../context/AppStateContext';
 
 interface TopNavbarProps {
-  onOpenPayIn: () => void;
+  onOpenAccountDetails: () => void;
 }
 
-export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenPayIn }) => {
+export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenAccountDetails }) => {
   const { state, unreadNotificationsCount, markAllNotificationsRead, logout, resetDemoData } = useAppState();
   const navigate = useNavigate();
   const [notifOpen, setNotifOpen] = useState(false);
@@ -188,12 +188,12 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenPayIn }) => {
                     type="button"
                     onClick={() => {
                       setMenuOpen(false);
-                      onOpenPayIn();
+                      onOpenAccountDetails();
                     }}
                     className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#24A0ED] hover:bg-[#F4F9FF]"
                   >
                     <WalletCards className="h-4 w-4" />
-                    Simulate Salary Pay-In
+                    Salary Account Setup
                   </button>
                   <button
                     type="button"

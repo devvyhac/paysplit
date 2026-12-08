@@ -316,7 +316,7 @@ export const SplitRulesPage: React.FC<SplitRulesPageProps> = ({ onOpenAccountDet
       <RunSplitModal
         open={runSplitOpen}
         onClose={() => setRunSplitOpen(false)}
-        onOpenPayIn={onOpenAccountDetails}
+        onOpenAccountDetails={onOpenAccountDetails}
         onExecuted={showToast}
       />
     </main>

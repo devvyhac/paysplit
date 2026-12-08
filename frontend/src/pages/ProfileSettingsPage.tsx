@@ -61,24 +61,18 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
 
   const [notifTab, setNotifTab] = useState<'push' | 'sms' | 'email'>('push');
   const [copiedId, setCopiedId] = useState(false);
-  const [copiedAcct, setCopiedAcct] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [passwordDone, setPasswordDone] = useState(false);
 
-  const copyText = async (val: string, kind: 'id' | 'acct') => {
+  const copyId = async () => {
     try {
-      await navigator.clipboard.writeText(val);
+      await navigator.clipboard.writeText(state.user.accountCode);
     } catch {
       // ignore
     }
-    if (kind === 'id') {
-      setCopiedId(true);
-      setTimeout(() => setCopiedId(false), 1500);
-    } else {
-      setCopiedAcct(true);
-      setTimeout(() => setCopiedAcct(false), 1500);
-    }
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 1500);
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -165,7 +159,7 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
                 <span className="text-slate-500">Account ID:</span>
                 <button
                   type="button"
-                  onClick={() => copyText(state.user.accountCode, 'id')}
+                  onClick={copyId}
                   className="inline-flex items-center gap-1.5 font-semibold text-slate-900"
                 >
                   {state.user.accountCode}
@@ -192,37 +186,14 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
           {/* Account Details Card */}
           <div className="rounded-3xl border border-[#E4E4E4] bg-white p-5 shadow-card">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">Account Details</h3>
+              <h3 className="text-sm font-semibold text-slate-900">Salary Account</h3>
               <button
                 type="button"
                 onClick={onOpenAccountDetails}
                 className="text-xs font-semibold text-[#24A0ED] hover:underline"
               >
-                Simulate Pay-In
+                Salary Account Setup
               </button>
-            </div>
-
-            <div className="mt-3 rounded-2xl border border-[#E4E4E4] bg-[#FBFDFF] p-4">
-              <div className="flex items-start justify-between">
-                <div>
-                  <p className="text-[11px] text-slate-500">Account Number:</p>
-                  <p className="mt-0.5 text-2xl font-bold tracking-tight text-slate-900">
-                    {state.user.dvaAccountNumber}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => copyText(state.user.dvaAccountNumber, 'acct')}
-                  className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
-                >
-                  {copiedAcct ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
-                </button>
-              </div>
-
-              <p className="mt-3 text-[11px] text-slate-500">Account Name:</p>
-              <p className="text-xs font-semibold text-slate-900">{state.user.dvaAccountName}</p>
-              <p className="mt-2 text-[11px] text-slate-500">Bank Name:</p>
-              <p className="text-xs font-semibold text-slate-900">{state.user.dvaBankName}</p>
             </div>
 
             <h3 className="mb-2.5 mt-5 text-sm font-semibold text-slate-900">Wallets</h3>

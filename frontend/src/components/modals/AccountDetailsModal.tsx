@@ -1,162 +1,145 @@
-import React, { useState } from 'react';
-import { Check, Copy, Sparkles } from 'lucide-react';
-import { useAppState } from '../../context/AppStateContext';
-import { formatKobo, nairaToKobo } from '../../lib/money';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { salaryAccountApi, salaryAccountError } from '../../api/salaryAccount';
+import type { SalaryAccount } from '../../api/salaryAccount';
 import { ModalShell } from './ModalShell';
 
-interface AccountDetailsModalProps {
-  open: boolean;
-  onClose: () => void;
-  onSuccessMessage?: (msg: string) => void;
+type AccountView =
+  | { kind: 'loading' | 'missing' | 'pending' | 'failed' | 'load-error' | 'setup-error' | 'kyc' | 'email' }
+  | { kind: 'active'; number: string; name: string; bank: string };
+
+function accountView(account: SalaryAccount): AccountView {
+  if (account.status === 'active' && account.account_number?.trim() &&
+      account.account_name?.trim() && account.bank_name?.trim()) {
+    return { kind: 'active', number: account.account_number, name: account.account_name, bank: account.bank_name };
+  }
+  if (account.status === 'pending' || account.status === 'failed') return { kind: account.status };
+  return { kind: 'load-error' };
 }
 
-export const AccountDetailsModal: React.FC<AccountDetailsModalProps> = ({
-  open,
-  onClose,
-  onSuccessMessage,
-}) => {
-  const { state, simulateSalaryPayIn } = useAppState();
-  const [copied, setCopied] = useState(false);
-  const [amountInput, setAmountInput] = useState('850000');
-  const [employerInput, setEmployerInput] = useState(state.user.employerName || 'Talent Nation');
-  const [autoSplit, setAutoSplit] = useState(false);
+function errorView(error: unknown, provision: boolean): AccountView {
+  const { status, code } = salaryAccountError(error);
+  if (!provision && status === 404 && code === 'COLLECTION_ACCOUNT_NOT_FOUND') return { kind: 'missing' };
+  if (provision && status === 409 && code === 'PROVISIONING_IN_PROGRESS') return { kind: 'pending' };
+  if (provision && status === 403 && code === 'KYC_REQUIRED') return { kind: 'kyc' };
+  if (provision && status === 403 && code === 'EMAIL_NOT_VERIFIED') return { kind: 'email' };
+  if (provision && status === 502) return { kind: 'failed' };
+  return { kind: provision ? 'setup-error' : 'load-error' };
+}
 
-  const handleCopy = async () => {
+const accountMessages = {
+  loading: 'Loading your salary account…',
+  missing: 'Set up a salary account to get the bank details your employer needs for transfers.',
+  pending: 'Your salary account setup is in progress.',
+  failed: 'Salary account setup failed. Please try again.',
+  'load-error': 'Could not load your salary account. Please reload to try again.',
+  'setup-error': 'Could not complete salary account setup. Please try again.',
+  kyc: 'Complete identity verification before setting up your salary account.',
+  email: 'Verify your email using the link in your inbox before setting up your salary account.',
+};
+
+export const AccountDetailsModal: React.FC<{ onClose: () => void; demo: boolean }> = ({ onClose, demo }) => {
+  const [view, setView] = useState<AccountView>({ kind: 'loading' });
+  const [busy, setBusy] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const request = useRef<AbortController | null>(null);
+
+  const fetchAccount = useCallback(async (provision: boolean) => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
     try {
-      await navigator.clipboard.writeText(state.user.dvaAccountNumber);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      const account = await (provision ? salaryAccountApi.provision : salaryAccountApi.get)(controller.signal);
+      if (!controller.signal.aborted) setView(accountView(account));
+    } catch (error) {
+      if (!controller.signal.aborted) setView(errorView(error, provision));
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setBusy(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!demo) void fetchAccount(false);
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [demo, fetchAccount]);
+
+  const copyNumber = async (number: string) => {
+    try {
+      await navigator.clipboard.writeText(number);
+      setCopyStatus('copied');
     } catch {
-      // Ignore clipboard failures in restricted environments
+      setCopyStatus('failed');
     }
   };
 
-  const handleSimulate = (e: React.FormEvent) => {
-    e.preventDefault();
-    const kobo = nairaToKobo(amountInput);
-    if (kobo <= 0) return;
-    const res = simulateSalaryPayIn({
-      amountKobo: kobo,
-      employerName: employerInput,
-      autoSplit,
-    });
-    const splitNote = res.splitPlan
-      ? ` & auto-split ${formatKobo(res.splitPlan.totalAllocatedKobo)}`
-      : '';
-    onSuccessMessage?.(`Credited ${formatKobo(kobo)} from ${employerInput || 'Employer'}${splitNote}.`);
-    onClose();
-  };
+  const canProvision = view.kind === 'missing' || view.kind === 'failed' || view.kind === 'setup-error';
+  const canRefresh = view.kind === 'pending' || view.kind === 'load-error' || view.kind === 'email';
 
   return (
-    <ModalShell
-      open={open}
-      onClose={onClose}
-      title="Salary Account & Simulate Pay-In"
-      subtitle="Dedicated Paystack Virtual Account (DVA) & sandbox salary trigger"
-    >
-      {/* Virtual Account Summary */}
-      <div className="rounded-2xl border border-[#E4E4E4] bg-[#F8FBFF] p-4">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">Account Number</p>
-            <p className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
-              {state.user.dvaAccountNumber}
-            </p>
-            <p className="mt-2 text-xs text-slate-600">
-              <span className="font-medium text-slate-900">{state.user.dvaAccountName}</span> •{' '}
-              {state.user.dvaBankName}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4E4E4] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-            {copied ? 'Copied' : 'Copy'}
-          </button>
-        </div>
-      </div>
-
-      {/* Simulate Salary Pay-In Form */}
-      <form onSubmit={handleSimulate} className="mt-5 space-y-4">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[#24A0ED]">
-          <Sparkles className="h-3.5 w-3.5" />
-          Simulate Salary Pay-In (Sandbox Webhook)
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-700">Employer / Sender *</label>
-            <input
-              type="text"
-              required
-              value={employerInput}
-              onChange={(e) => setEmployerInput(e.target.value)}
-              placeholder="e.g. Talent Nation"
-              className="w-full rounded-xl border border-[#E4E4E4] px-3 py-2.5 text-sm text-slate-900 focus:border-[#24A0ED] focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-700">Salary Amount (₦) *</label>
-            <input
-              type="text"
-              required
-              value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
-              placeholder="850000"
-              className="w-full rounded-xl border border-[#E4E4E4] px-3 py-2.5 text-sm text-slate-900 focus:border-[#24A0ED] focus:outline-none"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          {[250000, 500000, 850000, 1200000].map((preset) => (
+    <ModalShell open onClose={onClose} title="Salary Account">
+      {demo ? (
+        <p className="text-sm text-slate-700">Sign in to set up your salary account.</p>
+      ) : view.kind === 'active' ? (
+        <div className="rounded-2xl border border-[#E4E4E4] bg-[#F8FBFF] p-4">
+          <p className="mb-4 text-sm text-slate-700">Share these bank details with your employer for salary transfers.</p>
+          <div className="flex items-start justify-between gap-4">
+            <dl className="space-y-2">
+              <div>
+                <dt className="text-xs text-slate-500">Account Number</dt>
+                <dd className="text-2xl font-bold text-slate-900">{view.number}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Account Name</dt>
+                <dd className="text-sm font-medium text-slate-900">{view.name}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Bank Name</dt>
+                <dd className="text-sm font-medium text-slate-900">{view.bank}</dd>
+              </div>
+            </dl>
             <button
-              key={preset}
               type="button"
-              onClick={() => setAmountInput(String(preset))}
-              className="rounded-lg border border-[#E4E4E4] bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:border-[#24A0ED] hover:text-[#24A0ED]"
+              onClick={() => void copyNumber(view.number)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4E4E4] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
-              ₦{preset.toLocaleString('en-NG')}
+              {copyStatus === 'copied' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {copyStatus === 'copied' ? 'Copied' : 'Copy account number'}
             </button>
-          ))}
+          </div>
+          {copyStatus === 'failed' && <p role="status" className="mt-2 text-xs text-slate-700">Could not copy the account number.</p>}
         </div>
-
-        <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={autoSplit}
-            onChange={(e) => setAutoSplit(e.target.checked)}
-            disabled={state.user.kycStatus !== 'VERIFIED' || state.rules.length === 0}
-            className="mt-0.5 rounded border-slate-300 text-[#24A0ED] focus:ring-[#24A0ED]"
-          />
-          <span>
-            <strong className="font-medium text-slate-900">Auto-execute active split rules immediately</strong>
-            <span className="block text-slate-500">
-              {state.user.kycStatus !== 'VERIFIED'
-                ? 'Requires KYC verification first (unverified funds stay in Salary Account).'
-                : 'Simulates an instant charge.success webhook triggering your priority split rules.'}
-            </span>
-          </span>
-        </label>
-
-        <div className="flex items-center gap-3 pt-1">
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex-1 rounded-xl border border-[#E4E4E4] bg-white py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className="flex-1 rounded-xl bg-[#24A0ED] py-2.5 text-sm font-semibold text-white hover:bg-[#1B8CD4]"
-          >
-            Credit Salary Account
-          </button>
+      ) : (
+        <div className="space-y-4" aria-busy={busy}>
+          <p role="status" className="text-sm text-slate-700">{accountMessages[view.kind]}</p>
+          {(canProvision || canRefresh) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void fetchAccount(canProvision)}
+              className="rounded-xl bg-[#24A0ED] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1B8CD4] disabled:opacity-50"
+            >
+              {busy
+                ? canProvision ? 'Setting up…' : 'Refreshing…'
+                : canProvision
+                  ? view.kind === 'missing' ? 'Set Up Salary Account' : 'Retry Setup'
+                  : view.kind === 'load-error' ? 'Reload Account' : 'Refresh Status'}
+            </button>
+          )}
+          {view.kind === 'kyc' && (
+            <Link to="/kyc" onClick={onClose} className="text-sm font-semibold text-[#24A0ED] hover:underline">
+              Complete KYC Verification
+            </Link>
+          )}
         </div>
-      </form>
+      )}
     </ModalShell>
   );
 };

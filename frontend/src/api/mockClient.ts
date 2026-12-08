@@ -40,9 +40,6 @@ export function createVerifiedDemoState(): AppPersistedState {
       kycIdType: 'BVN',
       kycLast4: '8239',
       tierLabel: 'Tier 2',
-      dvaBankName: 'Providus Bank / PaySplit',
-      dvaAccountNumber: '1029384756',
-      dvaAccountName: 'Paul Clarke',
       employerName: 'Talent Nation',
       monthlySalaryKobo: 85_000_000, // ₦850,000
       expectedPaydayDay: 25,
@@ -328,8 +325,6 @@ export function createNewUserState(input: {
   email: string;
   phone?: string;
 }): AppPersistedState {
-  const fullName = `${input.firstName} ${input.lastName}`.trim();
-  const suffix = String(Math.floor(1000 + Math.random() * 9000));
   return {
     isAuthenticated: true,
     user: {
@@ -342,9 +337,6 @@ export function createNewUserState(input: {
       memberSince: new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
       kycStatus: 'UNVERIFIED',
       tierLabel: 'Tier 0 (Unverified)',
-      dvaBankName: 'Providus Bank / PaySplit',
-      dvaAccountNumber: `102938${suffix}`,
-      dvaAccountName: fullName || 'PaySplit User',
       employerName: '',
       monthlySalaryKobo: 0,
       expectedPaydayDay: 25,
@@ -386,9 +378,6 @@ export function createInitialState(): AppPersistedState {
       memberSince: '',
       kycStatus: 'UNVERIFIED',
       tierLabel: 'Tier 0 (Unverified)',
-      dvaBankName: 'Providus Bank / PaySplit',
-      dvaAccountNumber: '',
-      dvaAccountName: '',
       employerName: '',
       monthlySalaryKobo: 0,
       expectedPaydayDay: 25,

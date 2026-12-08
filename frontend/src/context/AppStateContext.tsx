@@ -48,11 +48,6 @@ interface SaveRuleInput {
   beneficiaryId?: string;
 }
 
-interface SimulatePayInResult {
-  transaction: LedgerTransaction;
-  splitPlan?: AllocationPlan;
-}
-
 interface RunSplitResult {
   ok: boolean;
   error?: string;
@@ -92,12 +87,7 @@ interface AppContextValue {
   saveRule: (input: SaveRuleInput) => SplitRule;
   toggleRuleStatus: (ruleId: string, status?: RuleStatus) => void;
   deleteRule: (ruleId: string) => void;
-  // Pay-in & Split execution
-  simulateSalaryPayIn: (params: {
-    amountKobo: number;
-    employerName?: string;
-    autoSplit?: boolean;
-  }) => SimulatePayInResult;
+  // Split execution
   executeSplitRun: (customAmountKobo?: number) => RunSplitResult;
   // Notifications
   markAllNotificationsRead: () => void;
@@ -505,63 +495,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return { nextState, plan, createdTransactions };
   };
 
-  const simulateSalaryPayIn: AppContextValue['simulateSalaryPayIn'] = ({
-    amountKobo,
-    employerName,
-    autoSplit = false,
-  }) => {
-    const employer = employerName?.trim() || state.user.employerName || 'Payroll Employer';
-    const nowIso = new Date().toISOString();
-    const inflowTx: LedgerTransaction = {
-      id: `tx_in_${Date.now()}`,
-      reference: makeRef(),
-      destinationLabel: `Transfer from ${employer}`,
-      category: 'Salary',
-      kind: 'SALARY_INFLOW',
-      dateIso: nowIso,
-      status: 'Success',
-      amountKobo,
-      signedDisplayKobo: amountKobo,
-      note: `Simulated Paystack DVA salary credit from ${employer}`,
-    };
-
-    let splitPlan: AllocationPlan | undefined;
-
-    setState((prev) => {
-      const credited: AppPersistedState = {
-        ...prev,
-        user: {
-          ...prev.user,
-          employerName: employer,
-          monthlySalaryKobo: prev.user.monthlySalaryKobo > 0 ? prev.user.monthlySalaryKobo : amountKobo,
-        },
-        salaryBalanceKobo: prev.salaryBalanceKobo + amountKobo,
-        transactions: [inflowTx, ...prev.transactions],
-        notifications: [
-          {
-            id: `notif_in_${Date.now()}`,
-            title: 'Salary Credit Received',
-            body: `${employer} credited ${formatKobo(amountKobo)} to your PaySplit Salary Account.`,
-            createdAt: nowIso,
-            read: false,
-            linkTo: '/dashboard',
-          },
-          ...prev.notifications,
-        ],
-      };
-
-      if (autoSplit && credited.user.kycStatus === 'VERIFIED' && credited.rules.some((r) => r.status === 'ACTIVE')) {
-        const splitRes = applySplitOnState(credited, amountKobo);
-        splitPlan = splitRes.plan;
-        return splitRes.nextState;
-      }
-
-      return credited;
-    });
-
-    return { transaction: inflowTx, splitPlan };
-  };
-
   const executeSplitRun = (customAmountKobo?: number): RunSplitResult => {
     if (state.user.kycStatus !== 'VERIFIED') {
       return {
@@ -574,7 +507,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (amountToSplit <= 0 || amountToSplit > state.salaryBalanceKobo) {
       return {
         ok: false,
-        error: 'Available salary balance is ₦0. Simulate a salary pay-in first to fund your account.',
+        error: 'Available salary balance is ₦0. Fund your salary account before running a split.',
       };
     }
 
@@ -627,7 +560,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     saveRule,
     toggleRuleStatus,
     deleteRule,
-    simulateSalaryPayIn,
     executeSplitRun,
     markAllNotificationsRead,
   };

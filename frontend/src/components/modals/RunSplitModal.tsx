@@ -9,14 +9,14 @@ import { ModalShell } from './ModalShell';
 interface RunSplitModalProps {
   open: boolean;
   onClose: () => void;
-  onOpenPayIn: () => void;
+  onOpenAccountDetails: () => void;
   onExecuted?: (summary: string) => void;
 }
 
 export const RunSplitModal: React.FC<RunSplitModalProps> = ({
   open,
   onClose,
-  onOpenPayIn,
+  onOpenAccountDetails,
   onExecuted,
 }) => {
   const { state, executeSplitRun } = useAppState();
@@ -90,7 +90,7 @@ export const RunSplitModal: React.FC<RunSplitModalProps> = ({
             <div>
               <p className="font-semibold">Salary Account Balance is ₦0</p>
               <p className="mt-1 text-xs text-slate-600">
-                Credit your salary account via Simulate Salary Pay-In before executing your split rules.
+                Fund your salary account before executing your split rules.
               </p>
             </div>
           </div>
@@ -106,11 +106,11 @@ export const RunSplitModal: React.FC<RunSplitModalProps> = ({
               type="button"
               onClick={() => {
                 onClose();
-                onOpenPayIn();
+                onOpenAccountDetails();
               }}
               className="flex-1 rounded-xl bg-[#24A0ED] py-2.5 text-sm font-semibold text-white hover:bg-[#1B8CD4]"
             >
-              Simulate Salary Pay-In
+              Salary Account Setup
             </button>
           </div>
         </div>

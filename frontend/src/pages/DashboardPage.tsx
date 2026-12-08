@@ -167,7 +167,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onOpenAccountDetai
               <div className="rounded-xl border border-dashed border-slate-200 py-12 text-center">
                 <p className="text-sm font-semibold text-slate-800">No activity yet</p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Simulate a salary pay-in or run your split rules to see ledger activity here.
+                  Salary transfers and split activity will appear here.
                 </p>
               </div>
             ) : (
@@ -281,7 +281,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onOpenAccountDetai
       <RunSplitModal
         open={runSplitOpen}
         onClose={() => setRunSplitOpen(false)}
-        onOpenPayIn={onOpenAccountDetails}
+        onOpenAccountDetails={onOpenAccountDetails}
         onExecuted={showToast}
       />
       <SetupWizardModal open={wizardOpen} onClose={() => setWizardOpen(false)} />

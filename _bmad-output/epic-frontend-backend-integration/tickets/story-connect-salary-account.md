@@ -38,3 +38,32 @@ Verify: Check an unapproved user, an approved user with pending provisioning, an
 
 - Risk: Incorrect employer payment details can misdirect salary.
 - Verify that repeated submissions and reloads preserve a single backend account for the user.
+
+## Frontend handoff
+
+The navbar account menu, dashboard salary balance card, profile settings and unfunded split dialog open the shared Salary Account modal. Opening it issues `GET /api/v1/salary-account` through the shared bearer-authenticated client. The modal refreshes from the server on each open, cancels its request on close and discards its state when the user or route changes.
+
+| Operation and response | Browser behavior |
+| --- | --- |
+| GET 200 with complete `active` account | Display `account_number`, `account_name` and `bank_name` for employer transfers. The account number can be copied. |
+| GET 404 `COLLECTION_ACCOUNT_NOT_FOUND` | Offer setup. Other load errors offer a reload. |
+| GET 200 with `pending` or POST 409 `PROVISIONING_IN_PROGRESS` | Display the pending state and offer a status refresh. |
+| Bodyless POST 201 or 200 | Display the complete active details from FastAPI. HTTP 200 returns the existing account. Submission is disabled while the request is in flight. |
+| POST 403 `KYC_REQUIRED` or `EMAIL_NOT_VERIFIED` | Explain the applicable verification requirement. The KYC action links to `/kyc`. |
+| POST 502 or GET 200 with `failed` | Show a retryable setup failure. |
+
+Provisioning requires a verified email and approved KYC. The shared client handles a 401 through session refresh. FastAPI scopes both operations to the bearer identity. The browser shows employer details only when the active response contains all three fields.
+
+### Acceptance results
+
+- Chromium signed in through the existing auth flow and opened the modal against real FastAPI and disposable loopback PostgreSQL with the local payment adapter fixture. Confirmed missing-account setup, the bodyless POST, disabled submission, and exact API-to-DOM agreement for all three bank fields. Clipboard readback matched the account number. Closing, reopening, reloading the page and opening via profile returned the same account ID and details.
+- Two separate signed-in Chromium contexts submitted for the same customer. The second received HTTP 409, then GET reported `pending` with bank fields hidden. After completion, both contexts loaded identical account details. A repeated browser POST returned HTTP 200 with the original account, and the fixture observed one PostgreSQL row and one provider call.
+- Verified the actual API's `KYC_REQUIRED` and `EMAIL_NOT_VERIFIED` responses, that the KYC link opened `/kyc`, and that another signed-in user could not retrieve the active account. Confirmed that POST 502 and a persisted `failed` status hid bank details and allowed a retry that reused the stored row. An unrelated 404 injected in Chromium exercised the generic load-error and recovery path.
+- A second Chromium check entered through the navbar and held a real GET response while closing the modal. The old response could not populate the reopened modal. A test response missing the bank name kept all transfer details hidden, and reloading restored the complete API response.
+- The frontend production build passed. The targeted salary collection integration and Paystack adapter suites passed all 15 tests with `DATABASE_URL` and `TEST_DATABASE_URL` explicitly set to the disposable loopback instance.
+
+### Provider verification remaining
+
+No Paystack test secret key was available in the shell or local configuration, so merchant-specific DVA eligibility remains unverified. Paystack documents Nigerian sandbox provisioning with `preferred_bank=test-bank` and requires a registered merchant that has completed go-live for the feature. With a DVA-enabled Nigerian merchant test key, repeat the browser POST for a new verified and KYC-approved sandbox customer with a saved phone number, then confirm the adapter's customer creation and DVA assignment return an account that matches GET and the DOM after reload. Confirm any Paystack customer validation required for the merchant's category. [Paystack DVA documentation](https://paystack.com/docs/payments/dedicated-virtual-accounts/)
+
+[Story 4](story-verify-ledger-backed-balance.md) tracks the separate browser balance acceptance check after backend story 5.1 supplies the balance read API.
