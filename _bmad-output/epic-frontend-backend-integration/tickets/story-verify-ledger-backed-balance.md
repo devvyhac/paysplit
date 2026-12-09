@@ -36,3 +36,9 @@ Verify: Using backend sandbox tooling, post a confirmed pay-in and compare the d
 
 - Risk: An incorrect displayed balance can cause a user to make financial decisions on the wrong amount.
 - Compare the displayed amount to the exact kobo delta after the duplicate event. Dependency: backend story 5.1 (balances and dashboard) supplies the planned read API. The salary-account response contains account details, with no balance field.
+
+### Blocked by backend story 5.1
+
+Backend story 5.1, **Balances, dashboard, filtered transaction history, JSON receipts, CSV & export**, is still planned. The current FastAPI router has no authenticated salary ledger balance read. The [backend ticket entry](../../initiative-paysplit/tickets/epic-visibility-statements-notifications/tickets/tickets.toml) tracks this dependency.
+
+When the route ships, sign in as a user with a provisioned salary account and capture the starting balance from the authenticated read. Use backend sandbox tooling to confirm a pay-in for a known integer kobo amount. Reload the dashboard and compare the displayed NGN amount with the API balance and exact ledger delta. Replay the same provider event, reload again, and confirm no additional credit in the ledger, API or UI. Fail the balance read and verify the unavailable state.
