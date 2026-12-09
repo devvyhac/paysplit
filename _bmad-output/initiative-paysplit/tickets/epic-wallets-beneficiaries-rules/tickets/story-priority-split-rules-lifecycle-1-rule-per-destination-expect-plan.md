@@ -3,7 +3,7 @@ title: Priority Split Rules and expected salary date
 type: feature
 ticket: 2
 created: '2026-12-09'
-status: built
+status: done
 baseline_revision: becaed51626450eec35d05e5d6db293e8502f36c
 route: full
 route_source: auto

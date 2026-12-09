@@ -35,3 +35,4 @@ Sign in with verified email, create a wallet through Destinations, and create a 
 ## Backend dependency
 
 - [Backend story 3.2 implementation plan](../../initiative-paysplit/tickets/epic-wallets-beneficiaries-rules/tickets/story-priority-split-rules-lifecycle-1-rule-per-destination-expect-plan.md)
+- [Backend story 3.2](../../initiative-paysplit/tickets/epic-wallets-beneficiaries-rules/tickets/story-priority-split-rules-lifecycle-1-rule-per-destination-expect.md)
