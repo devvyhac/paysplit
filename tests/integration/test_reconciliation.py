@@ -263,6 +263,7 @@ def test_interrupted_lookups_do_not_hasten_release(split_api, pg_session_factory
                     attempt_type=JOB_TYPE_VERIFY_TRANSFER,
                     outcome="unknown",
                     detail="provider call starting",
+                    created_at=datetime.now(UTC) - timedelta(minutes=3),
                 )
             )
         session.commit()
@@ -274,6 +275,198 @@ def test_interrupted_lookups_do_not_hasten_release(split_api, pg_session_factory
         assert transfer.status == expected
     assert "transfer" not in provider.calls
     assert _salary_balance(pg_session_factory) == 75_000
+
+
+class _LostRequest(_NotFound):
+    """The submission times out and the provider never learns of the transfer."""
+
+    def transfer(self, **kwargs):
+        self.calls.append("transfer")
+        raise TimeoutError("request lost")
+
+
+class _Clock(datetime):
+    """The worker's and the scheduler's time, moved by hand."""
+
+    current: datetime
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.current
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    _Clock.current = datetime.now(UTC)
+    monkeypatch.setattr("paysplit.worker.datetime", _Clock)
+    monkeypatch.setattr("paysplit.modules.splits.transfers.datetime", _Clock)
+    return _Clock
+
+
+def _submit_lost(split_api, factory, clock, name):  # noqa: F811
+    """Dispatch a payout whose request is lost; returns the provider and submission time."""
+    _run_with_beneficiary(split_api, factory, name)
+    clock.current = submitted = datetime.now(UTC)
+    provider = _LostRequest()
+    run_once(factory, _StubEmailProvider(), transfer_provider=provider)
+    return provider, submitted
+
+
+def _look_up(factory, clock, at: datetime, provider) -> str:
+    """Run the scheduled lookup at `at`; returns the transfer status afterwards."""
+    clock.current = at
+    with factory() as session:
+        session.execute(update(Job).where(Job.status == "pending").values(run_at=at))
+        session.commit()
+    run_once(factory, _StubEmailProvider(), transfer_provider=provider)
+    (transfer,) = _all(factory, BeneficiaryTransfer)
+    return transfer.status
+
+
+def _pending_lookups(factory) -> list[Job]:
+    return [job for job in _transfer_jobs(factory) if job.status == "pending"]
+
+
+def _assert_released_once(factory) -> None:
+    (transfer,) = _all(factory, BeneficiaryTransfer)
+    assert transfer.status == "failed"
+    assert transfer.release_transaction_id is not None
+    assert _salary_balance(factory) == 75_000
+    with factory() as session:
+        assert get_or_create_system_account(session, AccountType.PENDING_PAYOUT).cached_balance == 0
+    assert _pending_lookups(factory) == []
+
+
+@pytest.mark.parametrize(
+    ("age", "expected"),
+    [
+        (timedelta(minutes=2) - timedelta(microseconds=1), "processing"),
+        (timedelta(minutes=2), "failed"),
+    ],
+)
+def test_release_waits_two_minutes_from_submission(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    clock,
+    age,
+    expected,
+):
+    provider, submitted = _submit_lost(split_api, pg_session_factory, clock, "age-boundary")
+    for seconds in (2, 10, 42):
+        at = submitted + timedelta(seconds=seconds)
+        assert _look_up(pg_session_factory, clock, at, provider) == "processing"
+        assert len(_pending_lookups(pg_session_factory)) == 1
+
+    assert _look_up(pg_session_factory, clock, submitted + age, provider) == expected
+    assert provider.calls == ["transfer"] + ["verify_transfer"] * 4
+    if expected == "failed":
+        _assert_released_once(pg_session_factory)
+    else:
+        assert _salary_balance(pg_session_factory) == 55_000
+        (job,) = _pending_lookups(pg_session_factory)
+        assert job.job_type == JOB_TYPE_VERIFY_TRANSFER
+
+
+def test_old_payout_still_needs_three_not_found_answers(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    clock,
+):
+    provider, submitted = _submit_lost(split_api, pg_session_factory, clock, "age-count")
+    for hours, expected in ((1, "processing"), (2, "processing"), (3, "failed")):
+        at = submitted + timedelta(hours=hours)
+        assert _look_up(pg_session_factory, clock, at, provider) == expected
+    _assert_released_once(pg_session_factory)
+
+
+def test_scheduled_lookups_continue_until_release(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    clock,
+):
+    provider, submitted = _submit_lost(split_api, pg_session_factory, clock, "age-schedule")
+    ages = []
+    # Only the worker's own schedule moves the clock: each lookup runs when it falls due.
+    while jobs := _pending_lookups(pg_session_factory):
+        assert len(jobs) == 1 and len(ages) < 10
+        clock.current = jobs[0].run_at
+        ages.append(clock.current - submitted)
+        run_once(pg_session_factory, _StubEmailProvider(), transfer_provider=provider)
+
+    assert len(ages) > 3
+    assert ages[-2] < timedelta(minutes=2) <= ages[-1] < timedelta(minutes=10)
+    assert provider.calls == ["transfer"] + ["verify_transfer"] * len(ages)
+    _assert_released_once(pg_session_factory)
+
+
+def test_requeued_lookup_respects_the_two_minutes(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    clock,
+):
+    provider, submitted = _submit_lost(split_api, pg_session_factory, clock, "age-requeue")
+    for seconds in (2, 10):
+        _look_up(pg_session_factory, clock, submitted + timedelta(seconds=seconds), provider)
+
+    def _lose_job_and_reconcile() -> None:
+        with pg_session_factory() as session:
+            session.execute(update(Job).where(Job.status == "pending").values(status="dead_letter"))
+            session.commit()
+        _age(pg_session_factory)
+        assert len(reconcile(pg_session_factory).requeued_transfer_ids) == 1
+
+    _lose_job_and_reconcile()
+    at = submitted + timedelta(seconds=60)
+    assert _look_up(pg_session_factory, clock, at, provider) == "processing"
+    (job,) = _pending_lookups(pg_session_factory)
+    assert job.job_type == JOB_TYPE_VERIFY_TRANSFER
+
+    _lose_job_and_reconcile()
+    at = submitted + timedelta(minutes=2)
+    assert _look_up(pg_session_factory, clock, at, provider) == "failed"
+    assert provider.calls.count("transfer") == 1
+    _assert_released_once(pg_session_factory)
+
+
+def test_attempt_that_never_reached_the_provider_does_not_start_the_clock(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    clock,
+):
+    _run_with_beneficiary(split_api, pg_session_factory, "age-mismatch")
+    with pg_session_factory() as session:
+        transfer = session.scalar(select(BeneficiaryTransfer))
+        session.add(
+            TransferAttempt(
+                transfer_id=transfer.id,
+                attempt_type=JOB_TYPE_DISPATCH_TRANSFER,
+                outcome="unknown",
+                detail="provider mode mismatch",
+                created_at=datetime.now(UTC) - timedelta(hours=1),
+            )
+        )
+        session.commit()
+    clock.current = submitted = datetime.now(UTC)
+    provider = _LostRequest()
+    run_once(pg_session_factory, _StubEmailProvider(), transfer_provider=provider)
+    for seconds in (2, 10, 42, 60):
+        at = submitted + timedelta(seconds=seconds)
+        assert _look_up(pg_session_factory, clock, at, provider) == "processing"
+
+
+def test_payout_found_after_not_found_answers_is_paid_once(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    clock,
+):
+    provider, submitted = _submit_lost(split_api, pg_session_factory, clock, "age-late")
+    for seconds in (2, 10, 42):
+        _look_up(pg_session_factory, clock, submitted + timedelta(seconds=seconds), provider)
+    # The request reaches the provider late, inside the wait.
+    at = submitted + timedelta(seconds=90)
+    assert _look_up(pg_session_factory, clock, at, SimulatedPaymentAdapter()) == "success"
+    _assert_paid_once(pg_session_factory)
+    assert _pending_lookups(pg_session_factory) == []
 
 
 def test_requeued_payout_follows_the_mock_setting(split_api, pg_session_factory):  # noqa: F811

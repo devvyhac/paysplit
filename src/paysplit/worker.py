@@ -523,6 +523,10 @@ _DEFINITE_FAILURE_CODES = frozenset(
 )
 _MAX_NOT_FOUND_VERIFIES = 3
 _NOT_FOUND_DETAIL = "TRANSFER_NOT_FOUND"
+# Release also needs this long since submission: a request can reach the provider late.
+_MIN_NOT_FOUND_AGE = timedelta(minutes=2)
+# Written in the commit that precedes every provider call; the first one marks submission.
+_CALL_STARTING_DETAIL = "provider call starting"
 
 
 def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, provider: Any) -> None:
@@ -669,12 +673,15 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
                 session.commit()
                 return
             transfer.status = "processing"
+        called_at = datetime.now(UTC)
         session.add(
             TransferAttempt(
                 transfer_id=transfer.id,
                 attempt_type=job.job_type,
                 outcome="unknown",
-                detail="provider call starting",
+                detail=_CALL_STARTING_DETAIL,
+                # Not the server default, which is when the transaction began, before lock waits.
+                created_at=called_at,
             )
         )
         session.commit()
@@ -706,16 +713,20 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
             # Count only earlier "not found" answers: interrupted or unanswered lookups also
             # leave attempt rows and must not bring the release of the money closer.
             with session_factory() as check:
-                not_found = check.scalar(
-                    select(func.count())
-                    .select_from(TransferAttempt)
-                    .where(
-                        TransferAttempt.transfer_id == transfer_id,
-                        TransferAttempt.detail.startswith(_NOT_FOUND_DETAIL),
-                    )
-                )
-            # Never created at the provider (e.g. the request was lost): stop retrying.
-            if (not_found or 0) + 1 >= _MAX_NOT_FOUND_VERIFIES:
+                not_found, submitted_at = check.execute(
+                    select(
+                        func.count().filter(TransferAttempt.detail.startswith(_NOT_FOUND_DETAIL)),
+                        func.min(TransferAttempt.created_at).filter(
+                            TransferAttempt.detail == _CALL_STARTING_DETAIL
+                        ),
+                    ).where(TransferAttempt.transfer_id == transfer_id)
+                ).one()
+            # Never created at the provider (e.g. the request was lost): stop retrying. Until
+            # both limits are met the transfer stays `processing` and is looked up again.
+            if (
+                not_found + 1 >= _MAX_NOT_FOUND_VERIFIES
+                and called_at - submitted_at >= _MIN_NOT_FOUND_AGE
+            ):
                 status = "failed"
     with session_factory() as session:
         locked = session.scalar(
