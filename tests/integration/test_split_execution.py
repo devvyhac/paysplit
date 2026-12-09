@@ -282,7 +282,8 @@ def test_automatic_and_run_now_race_creates_one_execution_and_wallet_posting(
 
 def test_confirmed_payin_job_executes_eligible_wallet_rules(split_api, pg_session_factory):
     _wallet_id, payment_id = _prepare(split_api, pg_session_factory, "automatic-job-payment")
-    assert run_once(pg_session_factory, _StubEmailProvider()) == 1
+    # The split job and the salary email.
+    assert run_once(pg_session_factory, _StubEmailProvider()) == 2
     with pg_session_factory() as session:
         execution = session.scalar(
             select(SplitExecution).where(SplitExecution.salary_payment_id == payment_id)

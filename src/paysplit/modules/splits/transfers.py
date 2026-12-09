@@ -23,6 +23,7 @@ from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.ledger import service as ledger
 from paysplit.modules.ledger.models import LedgerAccount
+from paysplit.modules.notifications import money_events
 from paysplit.modules.splits.models import (
     BeneficiaryTransfer,
     SplitExecution,
@@ -218,6 +219,7 @@ def apply_outcome(
         transfer.succeeded_at = datetime.now(UTC)
         transfer.status = "success"
         item.status = "success"
+        money_events.payout_succeeded(session, transfer=transfer, item=item)
     elif outcome in {"failed", "reversed"}:
         if transfer.status == "success" or transfer.reversal_transaction_id is not None:
             if not verified or outcome != "reversed":
@@ -265,6 +267,7 @@ def apply_outcome(
             transfer.release_transaction_id = posting.id
         transfer.status = outcome
         item.status = "reversed" if outcome == "reversed" else "failed"
+        money_events.payout_failed(session, transfer=transfer, item=item)
     session.flush()  # sessions run with autoflush=False; persist item status before re-reading
     statuses = list(
         session.scalars(

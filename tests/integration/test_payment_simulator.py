@@ -259,9 +259,9 @@ def test_admin_delay_survives_interruption_and_concurrent_replay(
                 range(4),
             )
         )
-    # Confirmed pay-in delivery and its newly registered split job both occupy a
-    # worker batch slot. The second job allocates the configured wallet rule.
-    assert sum(processed) == 2
+    # Confirmed pay-in delivery, its salary email and its split job each occupy a
+    # worker batch slot. The split job allocates the configured wallet rule.
+    assert sum(processed) == 3
     status = client.get(f"{BASE}/{reference}", headers=admin_headers).json()
     assert status["status"] == "credited"
     assert status["split_status"] == "successful"
@@ -366,9 +366,9 @@ def test_immediate_recheck_and_gateway_isolation(scenario, pg_session_factory, m
             .values(overall_status="reverification_required")
         )
         session.commit()
-    # Drain the queued automatic split from the immediate credit, then process
-    # the due simulator request that fails its fresh eligibility check.
-    assert run_once(pg_session_factory, _StubEmailProvider(), simulator_enabled=True) == 2
+    # Drain the immediate credit's split job and salary email, and process the due
+    # simulator request that fails its fresh eligibility check.
+    assert run_once(pg_session_factory, _StubEmailProvider(), simulator_enabled=True) == 3
     failed = client.get(f"{BASE}/{reference}", headers=admin_headers).json()
     assert (failed["status"], failed["failure_code"]) == (
         "failed",

@@ -29,7 +29,7 @@ from paysplit.modules.ledger.service import verify_account
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.users.models import UserProfile
 from paysplit.modules.webhooks.models import ProviderEvent
-from paysplit.worker import JOB_TYPE_EXECUTE_SPLIT, Job, run_once
+from paysplit.worker import JOB_TYPE_EXECUTE_SPLIT, JOB_TYPE_SEND_EMAIL, Job, run_once
 
 
 class _StubEmailProvider:
@@ -267,10 +267,18 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
 
         # The worker consumes the queued execute_split job and leaves a payment
         # without active rules unexecuted for explicit Run Now or the sweep.
+        # The replayed and unmatched webhooks add no salary email.
         processed = run_once(pg_session_factory, _StubEmailProvider())
-        assert processed == 1
+        assert processed == 2
 
         with pg_session_factory() as session:
+            email_job = session.scalars(
+                select(Job).where(Job.job_type == JOB_TYPE_SEND_EMAIL)
+            ).one()
+            assert email_job.payload["template"] == "salary_received"
+            assert email_job.payload["to"] == user.email
+            assert email_job.status == "completed"
+
             verification = verify_account(session, ledger_account_id)
             assert verification.is_balanced is True
             assert verification.cached_balance == 600_000_00

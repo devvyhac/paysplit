@@ -13,7 +13,7 @@ from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.ledger.models import LedgerAccount
 from paysplit.modules.splits.models import BeneficiaryTransfer, FundingMode
 from paysplit.modules.splits.transfers import apply_outcome
-from paysplit.worker import build_transfer_provider, run_once
+from paysplit.worker import Job, build_transfer_provider, run_once
 
 
 def _run_with_beneficiary(split_api, pg_session_factory, reference: str):  # noqa: F811
@@ -128,6 +128,11 @@ def test_mocked_payout_debits_once_and_replay_is_harmless(split_api, pg_session_
     assert settlement is not None
     done = client.get(f"/api/v1/splits/{execution_id}", headers=headers).json()
     assert done["execution"]["status"] == "successful"
+    with pg_session_factory() as session:
+        receipt = session.scalar(
+            select(Job).where(Job.idempotency_key == f"payout_receipt:{transfer.id}")
+        )
+        assert "no money reached a bank account" in receipt.payload["text"]
 
     with pg_session_factory() as session:
         apply_outcome(

@@ -59,6 +59,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 | Splits | Advisory preview, confirmed run with idempotency key, per-rule outcomes, run history |
 | Transfers | Outbox-driven dispatch, status reconciliation, transfer webhooks |
 | Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
+| Notifications | Email on salary received, successful payout, and failed or reversed payout |
 | Operations | Audit log, rate limiting, health probes, admin pay-in simulator |
 
 ## Requirements

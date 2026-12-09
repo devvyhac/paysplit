@@ -15,6 +15,7 @@ from paysplit.core.money import Money
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.ledger import service as ledger_service
+from paysplit.modules.notifications import money_events
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.worker import JOB_TYPE_EXECUTE_SPLIT, enqueue_job
 
@@ -158,6 +159,7 @@ def process_pay_in_webhook(
             "currency": event.currency,
         },
     )
+    money_events.salary_received(session, payment=payment)
     audit_service.record(
         session,
         action="salary.pay_in_credited",
