@@ -18,7 +18,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from paysplit.common.db import Base, TimestampMixin
@@ -107,12 +107,8 @@ class SplitExecutionItem(Base):
     wallet_ledger_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("ledger_transactions.id", ondelete="RESTRICT")
     )
-    rule_snapshot: Mapped[dict[str, Any]] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"), nullable=False
-    )
-    destination_snapshot: Mapped[dict[str, Any]] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"), nullable=False
-    )
+    rule_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON(), nullable=False)
+    destination_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

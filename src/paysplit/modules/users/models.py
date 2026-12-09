@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, String
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -21,6 +21,8 @@ class UserProfile(TimestampMixin, Base):
             "(expected_salary_day >= 1 AND expected_salary_day <= 31)",
             name="ck_user_profiles_expected_salary_day",
         ),
+        # Migration 0002 created this beside the unique index on user_id.
+        UniqueConstraint("user_id", name="user_profiles_user_id_key"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
