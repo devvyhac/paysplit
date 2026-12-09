@@ -1,13 +1,16 @@
-import axios from 'axios';
+import axios, { CanceledError } from 'axios';
 import type { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
+
+type SessionRequest = InternalAxiosRequestConfig & { sessionVersion?: number; _retry?: boolean };
 
 class ApiClient {
   private client: AxiosInstance;
   private publicClient: AxiosInstance;
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
+  private sessionVersion = 0;
   private isRefreshing = false;
   private failedQueue: Array<{
     resolve: (token: string) => void;
@@ -31,22 +34,39 @@ class ApiClient {
   private setupInterceptors(): void {
     // Request interceptor: attach access token
     this.client.interceptors.request.use(
-      (config: InternalAxiosRequestConfig) => {
+      (config: SessionRequest) => {
+        config.sessionVersion ??= this.sessionVersion;
+        this.assertCurrentSession(config.sessionVersion);
         if (this.accessToken && config.headers) {
           config.headers.Authorization = `Bearer ${this.accessToken}`;
         }
         return config;
       },
-      (error) => Promise.reject(error)
+      (error) => { throw error; },
+      { synchronous: true }
     );
 
     // Response interceptor: handle 401 and token refresh
     this.client.interceptors.response.use(
-      (response) => response,
+      (response) => {
+        const { sessionVersion } = response.config as SessionRequest;
+        this.assertCurrentSession(sessionVersion);
+        return response;
+      },
       async (error: AxiosError) => {
-        const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+        const originalRequest: SessionRequest | undefined = error.config;
+        const sessionVersion = originalRequest?.sessionVersion;
+        if (sessionVersion !== undefined) {
+          this.assertCurrentSession(sessionVersion);
+        }
 
-        if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
+        if (
+          error.response?.status === 401 &&
+          originalRequest &&
+          sessionVersion === this.sessionVersion &&
+          this.refreshToken &&
+          !originalRequest._retry
+        ) {
           originalRequest._retry = true;
           if (this.isRefreshing) {
             // Queue the request until refresh completes
@@ -54,24 +74,26 @@ class ApiClient {
               this.failedQueue.push({ resolve, reject });
             })
               .then((token) => {
+                this.assertCurrentSession(sessionVersion);
                 if (originalRequest.headers) {
                   originalRequest.headers.Authorization = `Bearer ${token}`;
                 }
                 return this.client(originalRequest);
-              })
-              .catch((err) => Promise.reject(err));
+              });
           }
 
           this.isRefreshing = true;
 
           try {
-            const newAccessToken = await this.refreshAccessToken();
+            const newAccessToken = await this.refreshAccessToken(this.refreshToken, sessionVersion);
+            this.assertCurrentSession(sessionVersion);
             this.processQueue(null, newAccessToken);
             if (originalRequest.headers) {
               originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
             }
             return this.client(originalRequest);
           } catch (refreshError) {
+            this.assertCurrentSession(sessionVersion);
             this.processQueue(refreshError as Error, null);
             this.clearTokens();
             // Redirect to login on refresh failure
@@ -80,7 +102,9 @@ class ApiClient {
             }
             return Promise.reject(refreshError);
           } finally {
-            this.isRefreshing = false;
+            if (sessionVersion === this.sessionVersion) {
+              this.isRefreshing = false;
+            }
           }
         }
 
@@ -89,16 +113,13 @@ class ApiClient {
     );
   }
 
-  private async refreshAccessToken(): Promise<string> {
-    if (!this.refreshToken) {
-      throw new Error('No refresh token available');
-    }
-
+  private async refreshAccessToken(refreshToken: string, sessionVersion: number): Promise<string> {
     const response = await this.publicClient.post<TokenPairResponse>(
       '/auth/refresh',
-      { refresh_token: this.refreshToken }
+      { refresh_token: refreshToken }
     );
 
+    this.assertCurrentSession(sessionVersion);
     this.accessToken = response.data.access_token;
     this.refreshToken = response.data.refresh_token;
     this.saveTokensToStorage();
@@ -139,13 +160,27 @@ class ApiClient {
     }
   }
 
+  private assertCurrentSession(sessionVersion: number | undefined): void {
+    if (sessionVersion !== this.sessionVersion) {
+      throw new CanceledError('The authentication session changed.');
+    }
+  }
+
+  private invalidateSession(): void {
+    this.sessionVersion += 1;
+    this.isRefreshing = false;
+    this.processQueue(new CanceledError('The authentication session changed.'), null);
+  }
+
   private clearTokens(): void {
+    this.invalidateSession();
     this.accessToken = null;
     this.refreshToken = null;
     this.saveTokensToStorage();
   }
 
   public setTokens(accessToken: string, refreshToken: string): void {
+    this.invalidateSession();
     this.accessToken = accessToken;
     this.refreshToken = refreshToken;
     this.saveTokensToStorage();
@@ -189,14 +224,15 @@ class ApiClient {
   }
 
   public async logout(): Promise<void> {
-    if (this.refreshToken) {
+    const refreshToken = this.refreshToken;
+    this.clearAuth();
+    if (refreshToken) {
       try {
-        await this.client.post('/auth/logout', { refresh_token: this.refreshToken });
+        await this.publicClient.post('/auth/logout', { refresh_token: refreshToken });
       } catch {
-        // Ignore logout errors
+        // Local sign-out still succeeds if the server is unreachable.
       }
     }
-    this.clearAuth();
   }
 
   public async forgotPassword(email: string): Promise<MessageResponse> {

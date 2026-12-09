@@ -450,13 +450,19 @@ def logout_user(
     payload: LogoutRequest,
     ip_address: str | None,
 ) -> MessageResponse:
-    """Revoke the presented refresh token."""
+    """Revoke the active refresh token descended from the presented token."""
     token_hash = hash_token(payload.refresh_token)
     token_row = session.scalars(
         select(RefreshToken)
         .where(RefreshToken.token_hash == token_hash)
         .with_for_update()
     ).first()
+
+    # Rotation locks its input row before linking a successor. Follow those links
+    # under the same locks so a concurrent rotation either finishes first or
+    # encounters the revocation.
+    while token_row is not None and token_row.replaced_by is not None:
+        token_row = session.get(RefreshToken, token_row.replaced_by, with_for_update=True)
 
     if token_row is not None and token_row.revoked_at is None:
         token_row.revoked_at = datetime.now(UTC)

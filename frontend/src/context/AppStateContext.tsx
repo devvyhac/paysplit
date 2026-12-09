@@ -130,8 +130,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const logout = useCallback(async () => {
-    await apiClient.logout();
+    const request = apiClient.logout();
     setState((prev) => ({ ...prev, isAuthenticated: false, isDemoSession: false }));
+    await request;
   }, []);
 
   const setAuth = useCallback((user: UserProfile, isAuthenticated = true) => {

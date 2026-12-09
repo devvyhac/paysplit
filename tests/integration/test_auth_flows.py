@@ -227,6 +227,50 @@ def test_full_auth_lifecycle_and_refresh_family_revocation(
     app.state.engine.dispose()
 
 
+def test_logout_with_rotated_token_revokes_latest_successor_only_in_its_family(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    with pg_session_factory.begin() as session:
+        session.add(
+            User(
+                email="logout-race@example.com",
+                first_name="Ada",
+                last_name="Lovelace",
+                password_hash=hash_password("StrongPassword1"),
+                email_verified_at=datetime.now(UTC),
+                status="active",
+            )
+        )
+
+    client, app = _make_client(pg_session_factory)
+    with client:
+        credentials = {"email": "logout-race@example.com", "password": "StrongPassword1"}
+
+        def login() -> str:
+            response = client.post("/api/v1/auth/login", json=credentials)
+            assert response.status_code == 200
+            return response.json()["refresh_token"]
+
+        def refresh(token: str):
+            return client.post("/api/v1/auth/refresh", json={"refresh_token": token})
+
+        original = login()
+        other_session = login()
+        first = refresh(original)
+        assert first.status_code == 200
+        second = refresh(first.json()["refresh_token"])
+        assert second.status_code == 200
+
+        # Refresh has committed, but the browser still submits its original token.
+        for _ in range(2):
+            logout = client.post("/api/v1/auth/logout", json={"refresh_token": original})
+            assert logout.status_code == 200
+
+        assert refresh(second.json()["refresh_token"]).status_code == 401
+        assert refresh(other_session).status_code == 200
+    app.state.engine.dispose()
+
+
 def test_audit_log_append_only_trigger_if_installed(
     pg_session_factory: sessionmaker[Session],
 ) -> None:

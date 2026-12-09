@@ -1,3 +1,4 @@
+import { isCancel } from 'axios';
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
@@ -68,10 +69,9 @@ const AppShell: React.FC = () => {
                 // KYC remains available independently of session hydration.
               });
             }
-          } catch {
-            // Token invalid or expired, clear it
-            apiClient.clearAuth();
-            if (mounted) {
+          } catch (error) {
+            if (mounted && !isCancel(error)) {
+              apiClient.clearAuth();
               setAuth(createInitialState().user, false);
             }
           }
