@@ -12,6 +12,7 @@ from sqlalchemy import select
 from tests.conftest import make_test_settings
 from tests.integration.test_salary_collection import _auth_headers, _create_user
 
+from paysplit.common.security import mask_name
 from paysplit.main import create_app
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.audit.models import AuditLog
@@ -90,6 +91,10 @@ def test_users_show_kyc_state_with_pii_masked_and_are_audited(api, pg_session_fa
     row = items[str(customer.id)]
     assert row["kyc_status"] == "approved"
     assert row["email_masked"] == "c***@example.com"
+    assert (row["first_name"], row["last_name"]) == (
+        mask_name(customer.first_name),
+        mask_name(customer.last_name),
+    )
     assert row["identifier_masked"] == "*******8901"
     assert row["phone_masked"].endswith("5678") and row["phone_masked"].startswith("*")
     assert items[str(pending.id)]["kyc_status"] == "not_started"
@@ -106,6 +111,34 @@ def test_users_show_kyc_state_with_pii_masked_and_are_audited(api, pg_session_fa
     untouched = client.get(f"{BASE}/users?kyc_status=not_started", headers=headers).json()
     assert str(customer.id) not in {item["id"] for item in untouched["items"]}
     assert len(untouched["items"]) == 2
+
+
+def test_audit_log_masks_names_and_account_numbers_written_unscrubbed(api, pg_session_factory):
+    client, headers, *_ = api
+    with pg_session_factory() as session:
+        session.add(
+            AuditLog(
+                action="test.legacy",
+                target_id="9912345678",
+                metadata_json={
+                    "full_name": "Ngozi Adeyemi",
+                    "bank_name": "Example Bank",
+                    "rows": [{"account_name": "Ngozi Adeyemi", "note": "paid 9912345678"}],
+                    "account_number": "9912345678",
+                    "email": "ngozi@example.com",
+                },
+            )
+        )
+        session.commit()
+
+    response = client.get(f"{BASE}/audit-logs?action=test.legacy", headers=headers)
+
+    assert response.status_code == 200, response.text
+    for secret in ("Ngozi", "Adeyemi", "9912345678", "ngozi@example.com"):
+        assert secret not in response.text
+    metadata = response.json()["items"][0]["metadata"]
+    assert metadata["full_name"] == "N*** A***"
+    assert metadata["bank_name"] == "Example Bank"
 
 
 def test_cursor_pages_cover_every_user_once(api):

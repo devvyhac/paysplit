@@ -1585,7 +1585,14 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"customers are masked\", () => {",
+                  "    pm.response.json().forEach(c => {",
+                  "        pm.expect(c.email_masked).to.include(\"***@\");",
+                  "        pm.expect(c.account_number_masked).to.match(/^\\*+\\d{4}$/);",
+                  "        pm.expect(c).to.not.have.any.keys(\"email\", \"account_number\");",
+                  "    });",
+                  "});"
                 ]
               }
             }
@@ -1613,7 +1620,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));"
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "const customer = pm.response.json();",
+                  "pm.test(\"customer is masked\", () => {",
+                  "    pm.expect(customer.first_name).to.match(/^.\\*\\*\\*/);",
+                  "    pm.expect(customer.account_number_masked).to.match(/^\\*+\\d{4}$/);",
+                  "    pm.expect(customer).to.not.have.any.keys(\"email\", \"account_number\");",
+                  "});"
                 ]
               }
             }

@@ -1,8 +1,9 @@
-"""Read-only admin views. Every field that identifies a person is masked here."""
+"""Read-only admin views. Names, emails, phones and identifiers are masked here."""
 
 from __future__ import annotations
 
 import ipaddress
+import re
 from typing import Any
 from uuid import UUID
 
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from paysplit.common.logging import scrub_string, scrub_value
 from paysplit.common.pagination import decode_cursor, encode_cursor
-from paysplit.common.security import mask_identifier
+from paysplit.common.security import mask_identifier, mask_name
 from paysplit.modules.audit.models import AuditLog
 from paysplit.modules.auth.models import User
 from paysplit.modules.collection_accounts.models import CollectionAccount
@@ -148,8 +149,8 @@ def list_users(
             {
                 "id": user.id,
                 "email_masked": mask_email(user.email),
-                "first_name": user.first_name,
-                "last_name": user.last_name,
+                "first_name": mask_name(user.first_name),
+                "last_name": mask_name(user.last_name),
                 "role": user.role,
                 "status": user.status,
                 "email_verified": user.email_verified_at is not None,
@@ -256,6 +257,27 @@ def _mask_ip(value: str | None) -> str | None:
     return str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
 
 
+# 11-digit numbers are already redacted by `scrub_string`.
+_ACCOUNT_NUMBER = re.compile(r"(?<!\d)\d{10}(?!\d)")
+
+
+def _mask_text(value: str) -> str:
+    return _ACCOUNT_NUMBER.sub(lambda match: mask_identifier(match[0]), scrub_string(value))
+
+
+def _mask_metadata(value: Any, key: str = "") -> Any:
+    """Mask names and bare account numbers, which the write-time scrubber lets through."""
+    if isinstance(value, dict):
+        return {k: _mask_metadata(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_metadata(item, key) for item in value]
+    if isinstance(value, str):
+        if "name" in key.lower() and key != "bank_name":
+            return mask_name(value)
+        return _mask_text(value)
+    return value
+
+
 def list_audit_logs(
     session: Session,
     *,
@@ -284,11 +306,11 @@ def list_audit_logs(
             "actor_role": entry.actor_role,
             "action": entry.action,
             "target_type": entry.target_type,
-            "target_id": scrub_string(entry.target_id) if entry.target_id else None,
+            "target_id": _mask_text(entry.target_id) if entry.target_id else None,
             "ip_address_masked": _mask_ip(entry.ip_address),
             "request_id": entry.request_id,
             # Scrubbed on write too; again here for rows written any other way.
-            "metadata": scrub_value(entry.metadata_json),
+            "metadata": _mask_metadata(scrub_value(entry.metadata_json)),
         }
         for entry in entries
     ]

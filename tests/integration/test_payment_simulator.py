@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from threading import Lock
@@ -15,6 +16,7 @@ from tests.conftest import make_test_settings
 from tests.integration.test_salary_collection import _auth_headers, _create_user, _StubEmailProvider
 
 from paysplit.adapters.payment import simulator
+from paysplit.common.security import mask_identifier
 from paysplit.main import create_app
 from paysplit.modules.audit.models import AuditLog
 from paysplit.modules.auth.models import User
@@ -183,7 +185,7 @@ def test_admin_delay_survives_interruption_and_concurrent_replay(
     customers = client.get(f"{BASE}/customers", headers=admin_headers).json()
     assert {row["id"] for row in customers} == {str(first.id), str(second.id)}
     review = client.get(f"{BASE}/customers/{first.id}", headers=admin_headers).json()
-    assert review["account_number"] == first_number
+    assert review["account_number_masked"] == mask_identifier(first_number)
     assert [(row["name"], row["destination_name"], row["value"]) for row in review["rules"]] == [
         ("Savings allocation", "Savings", "100"),
     ]
@@ -265,7 +267,7 @@ def test_admin_delay_survives_interruption_and_concurrent_replay(
     status = client.get(f"{BASE}/{reference}", headers=admin_headers).json()
     assert status["status"] == "credited"
     assert status["split_status"] == "successful"
-    assert status["account_number"] == first_number
+    assert status["account_number_masked"] == mask_identifier(first_number)
     with ThreadPoolExecutor(max_workers=4) as pool:
         replays = list(
             pool.map(
@@ -451,3 +453,97 @@ def test_admin_lists_runs_and_inspects_rule_outcomes(scenario, pg_session_factor
         "admin.simulator_customer_viewed",
         "admin.simulator_customers_listed",
     ]
+
+
+def test_no_admin_response_carries_a_full_name_email_or_account_number(
+    scenario, pg_session_factory
+):
+    client, settings, admin, first, _second = scenario
+    admin_headers = _auth_headers(admin, settings.JWT_SECRET)
+    first_headers = _auth_headers(first, settings.JWT_SECRET)
+    with pg_session_factory() as session:
+        session.execute(
+            update(User).where(User.id == first.id).values(first_name="Chiamaka", last_name="Eze")
+        )
+        session.commit()
+    account = client.post(ACCOUNT, headers=first_headers).json()
+    beneficiary = client.post(
+        "/api/v1/beneficiaries",
+        headers=first_headers,
+        json={
+            "name": "Ngozi Adeyemi",
+            "category": "family",
+            "bank_code": "044",
+            "bank_name": "Access Bank",
+            "account_number": "0123456789",
+        },
+    )
+    assert beneficiary.status_code == 201, beneficiary.text
+    rule = client.post(
+        "/api/v1/rules",
+        headers=first_headers,
+        json={
+            "name": "Family support",
+            "beneficiary_id": beneficiary.json()["id"],
+            "destination_type": "beneficiary",
+            "method": "fixed",
+            "value": 100,
+            "priority": 1,
+        },
+    )
+    assert rule.status_code == 201, rule.text
+    activated = client.post(f"/api/v1/rules/{rule.json()['id']}/activate", headers=first_headers)
+    assert activated.status_code == 200, activated.text
+
+    submitted = client.post(
+        BASE,
+        headers=admin_headers | {"Idempotency-Key": "leak"},
+        json={"customer_id": str(first.id), "amount_kobo": 50_000},
+    )
+    reference = submitted.json()["reference"]
+    run_once(pg_session_factory, _StubEmailProvider(), simulator_enabled=True)
+
+    detail = client.get(f"{BASE}/{reference}", headers=admin_headers)
+    review = client.get(f"{BASE}/customers/{first.id}", headers=admin_headers)
+    assert detail.json()["split"]["items"][0]["destination_name"] == "N*** A***"
+    assert review.json()["rules"][0]["destination_name"] == "N*** A***"
+    assert (review.json()["first_name"], review.json()["email_masked"]) == (
+        "C***",
+        "f***@example.test",
+    )
+
+    inspection = "/api/v1/admin"
+    responses = [
+        submitted,
+        detail,
+        review,
+        client.get(f"{BASE}/customers", headers=admin_headers),
+        client.get(BASE, headers=admin_headers),
+        client.post(f"{BASE}/{reference}/replay", headers=admin_headers),
+        *(
+            client.get(f"{inspection}/{path}", headers=admin_headers)
+            for path in ("overview", "users", "salary-payments", "audit-logs?limit=100")
+        ),
+    ]
+    secrets = (
+        "Chiamaka",
+        "Eze",
+        "Ada",
+        "Okafor",
+        "Ngozi",
+        "Adeyemi",
+        "first@example.test",
+        "second@example.test",
+        "admin@example.test",
+        account["account_number"],
+        account["account_name"],
+        "0123456789",
+    )
+    for response in responses:
+        assert response.status_code in (200, 201), response.text
+        for secret in secrets:
+            # Whole words only, so a short name cannot match inside a hex ID.
+            assert not re.search(rf"\b{re.escape(secret)}\b", response.text), (
+                response.request.url,
+                secret,
+            )

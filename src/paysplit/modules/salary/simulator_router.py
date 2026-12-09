@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from paysplit.common.db import get_db
 from paysplit.common.errors import NotFoundError
 from paysplit.common.schemas import BaseRequest
+from paysplit.common.security import mask_identifier, mask_name
 from paysplit.modules.admin.audit import record_read
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.dependencies import require_admin
@@ -25,7 +26,7 @@ from paysplit.modules.salary import simulator_service as service
 from paysplit.modules.salary.models import SalaryPayment, SimulatedPayIn
 from paysplit.modules.splits import service as split_service
 from paysplit.modules.wallets.models import Wallet
-from paysplit.worker import Job
+from paysplit.worker import Job, mask_email
 
 Admin = Annotated[User, Depends(require_admin)]
 Database = Annotated[Session, Depends(get_db)]
@@ -48,10 +49,10 @@ router = APIRouter(
 
 class CustomerResponse(BaseModel):
     id: UUID
-    email: str
+    email_masked: str
     first_name: str
     last_name: str
-    account_number: str
+    account_number_masked: str
     account_name: str | None
     bank_name: str | None
     currency: str
@@ -83,7 +84,7 @@ class PayInResponse(BaseModel):
     reference: str
     customer_id: UUID
     admin_id: UUID
-    account_number: str
+    account_number_masked: str
     amount_kobo: int
     status: str
     scheduled_at: datetime
@@ -108,11 +109,11 @@ def customer_response(user: User, account: CollectionAccount) -> CustomerRespons
     assert account.account_number is not None
     return CustomerResponse(
         id=user.id,
-        email=user.email,
-        first_name=user.first_name,
-        last_name=user.last_name,
-        account_number=account.account_number,
-        account_name=account.account_name,
+        email_masked=mask_email(user.email),
+        first_name=mask_name(user.first_name),
+        last_name=mask_name(user.last_name),
+        account_number_masked=mask_identifier(account.account_number),
+        account_name=mask_name(account.account_name) if account.account_name else None,
         bank_name=account.bank_name,
         currency=account.currency,
     )
@@ -146,7 +147,7 @@ def pay_in_response(
         reference=pay_in.reference,
         customer_id=pay_in.customer_id,
         admin_id=pay_in.admin_id,
-        account_number=pay_in.account_number,
+        account_number_masked=mask_identifier(pay_in.account_number),
         amount_kobo=pay_in.amount_kobo,
         status=pay_in.status,
         scheduled_at=pay_in.scheduled_at,
@@ -193,7 +194,12 @@ def get_customer(
                 id=rule.id,
                 name=rule.name,
                 destination_type=rule.destination_type,
-                destination_name=destination_name,
+                # A beneficiary is usually named after the person being paid.
+                destination_name=(
+                    mask_name(destination_name)
+                    if rule.destination_type == "beneficiary"
+                    else destination_name
+                ),
                 wallet_id=rule.wallet_id,
                 beneficiary_id=rule.beneficiary_id,
                 method=rule.method,
@@ -304,6 +310,9 @@ def get_pay_in(
         execution = split_service.execution_for_payment(session, payment.id)
         if execution is not None:
             split = split_service.get_execution(session, execution_id=execution.id, owner_id=None)
+            for item in split["items"]:
+                if item["destination_type"] == "beneficiary" and item["destination_name"]:
+                    item["destination_name"] = mask_name(item["destination_name"])
     detail = PayInDetailResponse(
         **base.model_dump(),
         salary_payment_id=payment.id if payment is not None else None,

@@ -258,12 +258,13 @@ database snapshot. Totals are all-time. Failed and reversed payouts are not coun
 verified email.
 
 State-changing money routes (`run-now`, `move-to-salary`) require an `Idempotency-Key` header.
+Repeating a request with the same key never repeats the effect.
 
 The admin inspection routes (`users`, `salary-payments`, `audit-logs`) take `limit` (1 to 100) and
-`cursor`, and return `{items, next_cursor}`. They mask email, phone, identity and account numbers
-and IP addresses. Every admin read of user data, including the simulator's, is written to
-`audit_logs`.
-Repeating a request with the same key never repeats the effect.
+`cursor`, and return `{items, next_cursor}`. All admin responses, including the simulator's, mask
+names (first character of each word), email and account numbers; the inspection routes also mask
+phone and identity numbers and IP addresses. Admins act on customers by `id`. Rule and wallet
+labels are free text and shown as typed. Every admin read of user data is written to `audit_logs`.
 
 ## Postman collection
 

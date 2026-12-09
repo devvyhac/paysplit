@@ -128,3 +128,8 @@ def mask_identifier(value: str, *, visible_digits: int = 4) -> str:
     if len(value) <= visible_digits:
         return "*" * len(value)
     return ("*" * (len(value) - visible_digits)) + value[-visible_digits:]
+
+
+def mask_name(value: str) -> str:
+    """Keep only the first character of each word; the length of a word is hidden."""
+    return " ".join(f"{word[0]}***" for word in value.split())
