@@ -34,6 +34,7 @@ from paysplit.modules.auth.schemas import (
     VerifyEmailRequest,
     VerifyEmailResponse,
 )
+from paysplit.modules.users.models import UserProfile
 from paysplit.worker import JOB_TYPE_SEND_EMAIL, enqueue_job
 
 _DUMMY_ARGON2_HASH = hash_password("DummyPasswordForTiming123!")
@@ -173,6 +174,8 @@ def register_user(
     session.add(user)
     try:
         session.flush()
+        if payload.phone:
+            session.add(UserProfile(user_id=user.id, country=payload.country, phone=payload.phone))
 
         raw_verify_token = generate_opaque_token(32)
         session.add(

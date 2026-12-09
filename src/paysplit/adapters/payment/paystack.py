@@ -68,6 +68,7 @@ class PaystackPaymentAdapter:
         timeout_seconds: float = 15.0,
         preferred_bank: str = "",
         app_env: str = "development",
+        resolve_accounts_locally: bool = False,
         client: httpx.Client | None = None,
     ) -> None:
         self._secret_key = secret_key
@@ -76,6 +77,7 @@ class PaystackPaymentAdapter:
         self._timeout = timeout_seconds
         self._preferred_bank = preferred_bank.strip()
         self._app_env = app_env
+        self._resolve_locally = resolve_accounts_locally
         self._client = client
         self._bank_cache: dict[str, tuple[float, list[BankInfo]]] = {}
         self._bank_cache_lock = threading.Lock()
@@ -571,6 +573,19 @@ class PaystackPaymentAdapter:
                 code="INVALID_BANK_ACCOUNT",
                 message="Account number and bank code are required.",
                 status_code=400,
+            )
+        if self._resolve_locally:
+            # Paystack test keys allow only 3 live resolves a day, so sandbox runs skip the call.
+            if not (clean_account.isascii() and clean_account.isdigit() and len(clean_account) == 10):
+                raise PaymentProviderError(
+                    code="INVALID_BANK_ACCOUNT",
+                    message="Provide a 10-digit account number.",
+                    status_code=400,
+                )
+            return ResolvedAccountResult(
+                account_number=clean_account,
+                account_name=f"Test Account {clean_account[-4:]}",
+                bank_code=clean_bank,
             )
         resp = self._request(
             "GET",

@@ -280,3 +280,21 @@ def test_resolve_account_maps_client_errors_to_invalid_account():
     with pytest.raises(PaymentProviderError) as exc:
         adapter.resolve_account(account_number="0000000000", bank_code="058")
     assert exc.value.code == "INVALID_BANK_ACCOUNT"
+
+
+def test_local_resolution_skips_paystack_and_still_validates():
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not run
+        raise AssertionError("Paystack must not be called")
+
+    adapter = PaystackPaymentAdapter(
+        secret_key=SECRET,
+        app_env="development",
+        resolve_accounts_locally=True,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    resolved = adapter.resolve_account(account_number="0123456789", bank_code="001")
+    assert resolved.account_name == "Test Account 6789"
+    assert resolved.bank_code == "001"
+    with pytest.raises(PaymentProviderError) as exc:
+        adapter.resolve_account(account_number="12345", bank_code="001")
+    assert exc.value.code == "INVALID_BANK_ACCOUNT"

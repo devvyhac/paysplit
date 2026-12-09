@@ -331,3 +331,29 @@ def test_argon2_hash_and_hashed_tokens_in_db(
         )
         session.commit()
         assert user.password_hash.startswith("$argon2")
+
+
+def test_register_with_phone_saves_normalized_profile(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    from paysplit.modules.users.models import UserProfile
+
+    client, _app = _make_client(pg_session_factory)
+    body = {
+        "first_name": "Ngozi",
+        "last_name": "Eze",
+        "email": "ngozi.phone@example.com",
+        "password": "StrongPassword1",
+        "confirm_password": "StrongPassword1",
+    }
+    with client:
+        bad = client.post("/api/v1/auth/register", json={**body, "phone": "+234 12"})
+        assert bad.status_code == 422
+        ok = client.post(
+            "/api/v1/auth/register", json={**body, "phone": "+234 803 123 4567", "country": "NG"}
+        )
+        assert ok.status_code == 202
+    with pg_session_factory() as session:
+        user = session.scalars(select(User).where(User.email == body["email"])).one()
+        profile = session.scalars(select(UserProfile).where(UserProfile.user_id == user.id)).one()
+        assert (profile.country, profile.phone) == ("NG", "+2348031234567")

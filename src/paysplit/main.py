@@ -122,6 +122,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             timeout_seconds=resolved_settings.PAYSTACK_TIMEOUT_SECONDS,
             preferred_bank=resolved_settings.PAYSTACK_DVA_PREFERRED_BANK,
             app_env=resolved_settings.APP_ENV,
+            # Sandbox only: test keys have a tiny daily quota for live account lookups.
+            resolve_accounts_locally=(
+                resolved_settings.APP_ENV != "production"
+                and resolved_settings.PAYSTACK_SECRET_KEY.startswith("sk_test_")
+            ),
         )
 
     app.add_middleware(RequestContextMiddleware)

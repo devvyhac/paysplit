@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 
+import phonenumbers
 from pydantic import EmailStr, Field, model_validator
 
 from paysplit.common.schemas import BaseRequest, BaseResponse
@@ -29,12 +30,30 @@ class RegisterRequest(BaseRequest):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     confirm_password: str = Field(min_length=8, max_length=128)
+    phone: str | None = Field(default=None, min_length=5, max_length=32)
+    country: str = Field(default="NG", min_length=2, max_length=2)
 
     @model_validator(mode="after")
     def _check_passwords(self) -> RegisterRequest:
         _validate_password_strength(self.password)
         if self.password != self.confirm_password:
             raise ValueError("Passwords do not match.")
+        return self
+
+    @model_validator(mode="after")
+    def _normalize_phone(self) -> RegisterRequest:
+        """Store the phone as E.164, interpreting local numbers in the chosen country."""
+        self.country = self.country.strip().upper()
+        if self.phone is None or not self.phone.strip():
+            self.phone = None
+            return self
+        try:
+            parsed = phonenumbers.parse(self.phone, self.country)
+        except phonenumbers.NumberParseException as exc:
+            raise ValueError("Invalid phone number format.") from exc
+        if not phonenumbers.is_valid_number_for_region(parsed, self.country):
+            raise ValueError(f"Phone number is not valid for country '{self.country}'.")
+        self.phone = phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
         return self
 
 
