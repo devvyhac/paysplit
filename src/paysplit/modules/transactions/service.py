@@ -296,6 +296,14 @@ def list_transactions(
     }
 
 
+def all_transactions(session: Session, *, user_id: UUID) -> list[dict[str, Any]]:
+    """Every transaction the caller owns, oldest first (data export)."""
+    union = _union(user_id)
+    rows = session.execute(select(union).order_by(union.c.occurred_at, union.c.rid)).all()
+    names = _names(session, rows)
+    return [_summary(r, names) for r in rows]
+
+
 def _check_range(date_from: date | None, date_to: date | None) -> None:
     if date_from and date_to and date_from > date_to:
         raise BadRequestError(code="INVALID_DATE_RANGE", message="from must not be after to.")

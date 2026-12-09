@@ -75,8 +75,8 @@ def _authenticated_user(
             message="Invalid access token subject.",
         ) from exc
 
-    if request.url.path == "/api/v1/splits/preview":
-        # The preview reads several related rows and promises one consistent view.
+    if request.url.path in ("/api/v1/splits/preview", "/api/v1/me/export"):
+        # These read several related rows and promise one consistent view.
         # Do this before the authentication SELECT starts the request transaction.
         session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
     user = session.get(User, user_id)

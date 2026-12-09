@@ -60,6 +60,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 | Splits | Advisory preview, confirmed run with idempotency key, per-rule outcomes, run history |
 | Transfers | Outbox-driven dispatch, status reconciliation, transfer webhooks |
 | Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
+| Data export | Owner-only JSON download of the user's own data, account numbers masked |
 | Notifications | Email and in-app notification on salary received, successful payout, and failed or reversed payout |
 | Operations | Audit log, rate limiting, health probes, admin inspection API, admin pay-in simulator |
 
@@ -230,7 +231,7 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 | Group | Routes |
 | --- | --- |
 | Auth | `POST /auth/register`, `/auth/verify-email`, `/auth/verify-email-otp`, `/auth/resend-verification`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/change-password`, `GET /auth/me` |
-| Profile | `GET`, `PATCH /me`, `PUT /me/profile`, `/me/expected-salary-day` |
+| Profile | `GET`, `PATCH /me`, `PUT /me/profile`, `/me/expected-salary-day`, `GET /me/export` |
 | KYC | `POST /kyc/start`, `/kyc/submit-code`, `/kyc/liveness`, `GET /kyc/status` |
 | Salary account | `POST`, `GET /salary-account`, `GET /salary-account/balance` |
 | Wallets | `GET`, `POST /wallets`, `GET`, `PATCH`, `DELETE /wallets/{id}`, `POST /wallets/{id}/move-to-salary` |
@@ -242,6 +243,11 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 | Webhooks | `POST /webhooks/payments`, `/webhooks/transfers`, `/webhooks/kyc` (signature-verified) |
 | Admin | `GET /admin/ping`, `/admin/overview`, `/admin/users`, `/admin/salary-payments`, `/admin/audit-logs`, `/admin/simulated-pay-ins` (not in production) |
 | Ops | `GET /health/live`, `GET /health/ready` |
+
+`GET /me/export` returns the caller's profile, salary account, wallets and beneficiaries, split
+rules and transactions as one JSON download. Account numbers are masked; passwords, tokens and
+encrypted values are never included. It needs a verified email, is rate limited, and each export
+is written to `audit_logs`.
 
 State-changing money routes (`run-now`, `move-to-salary`) require an `Idempotency-Key` header.
 
@@ -306,7 +312,7 @@ ports in `adapters/`, so the simulator and the real providers are interchangeabl
   deduplicated.
 - Money moves only through the ledger, in integer kobo, and every ledger posting has an
   idempotency key. `run-now` and `move-to-salary` also require one from the client.
-- Login, registration, resend and password-reset routes are rate limited. The limiter is
+- Login, registration, resend, password and data export routes are rate limited. The limiter is
   in-memory and per instance.
 - Never commit `.env`. It is gitignored.
 

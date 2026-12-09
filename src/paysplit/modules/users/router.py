@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
 from paysplit.common.db import get_db
 from paysplit.common.errors import ErrorEnvelope
+from paysplit.common.rate_limit import rate_limit
 from paysplit.modules.auth.dependencies import current_user, require_verified_email
 from paysplit.modules.auth.models import User
-from paysplit.modules.users import service
+from paysplit.modules.users import export, service
 from paysplit.modules.users.schemas import (
     ExpectedSalaryDayRequest,
     ExpectedSalaryDayResponse,
@@ -33,6 +34,34 @@ def get_me(
 ) -> MeResponse:
     """Return the authenticated user's account and profile."""
     return service.get_me(session, user=user)
+
+
+@router.get(
+    "/export",
+    response_model=export.DataExport,
+    responses={code: {"model": ErrorEnvelope} for code in (401, 403, 429)},
+    dependencies=[
+        Depends(
+            rate_limit(
+                "data_export",
+                max_attr="RATE_LIMIT_EXPORT_MAX",
+                window_attr="RATE_LIMIT_EXPORT_WINDOW_SECONDS",
+            )
+        ),
+    ],
+)
+def export_my_data(
+    request: Request,
+    response: Response,
+    user: User = Depends(require_verified_email),
+    session: Session = Depends(get_db),
+) -> export.DataExport:
+    """Download the caller's own data as JSON, with account numbers masked."""
+    data = export.build_export(session, user=user, ip_address=_client_ip(request))
+    filename = export.export_filename(data.generated_at)
+    response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response.headers["Cache-Control"] = "no-store"
+    return data
 
 
 @router.patch("", response_model=MeResponse)
