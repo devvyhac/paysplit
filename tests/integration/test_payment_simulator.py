@@ -431,4 +431,23 @@ def test_admin_lists_runs_and_inspects_rule_outcomes(scenario, pg_session_factor
     assert detail.json()["salary_payment_id"] is not None
     assert detail.json()["amount_kobo"] == 50_000
 
+    assert client.get(f"{BASE}/customers", headers=admin_headers).status_code == 200
+    customer = client.get(f"{BASE}/customers/{first.id}", headers=admin_headers)
+    assert customer.status_code == 200, customer.text
+
     assert client.get(BASE, headers=first_headers).status_code == 403
+    with pg_session_factory() as session:
+        reads = list(
+            session.scalars(
+                select(AuditLog.action).where(
+                    AuditLog.actor_user_id == admin.id, AuditLog.action.like("admin.%")
+                )
+            )
+        )
+    assert sorted(reads) == [
+        "admin.pay_in_viewed",
+        "admin.pay_ins_listed",
+        "admin.pay_ins_listed",
+        "admin.simulator_customer_viewed",
+        "admin.simulator_customers_listed",
+    ]

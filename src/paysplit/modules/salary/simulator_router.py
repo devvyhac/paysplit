@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from paysplit.common.db import get_db
 from paysplit.common.errors import NotFoundError
 from paysplit.common.schemas import BaseRequest
+from paysplit.modules.admin.audit import record_read
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.dependencies import require_admin
 from paysplit.modules.auth.models import User
@@ -157,13 +158,24 @@ def pay_in_response(
 
 
 @router.get("/customers")
-def list_customers(session: Database) -> list[CustomerResponse]:
+def list_customers(request: Request, admin: Admin, session: Database) -> list[CustomerResponse]:
     query = service.eligible_customers_query().order_by(User.email, User.id)
-    return [customer_response(user, account) for user, account in session.execute(query)]
+    customers = [customer_response(user, account) for user, account in session.execute(query)]
+    record_read(
+        session,
+        request,
+        admin,
+        "admin.simulator_customers_listed",
+        target_type="user",
+        metadata={"user_ids": [str(customer.id) for customer in customers]},
+    )
+    return customers
 
 
 @router.get("/customers/{customer_id}")
-def get_customer(customer_id: UUID, session: Database) -> CustomerDetailResponse:
+def get_customer(
+    customer_id: UUID, request: Request, admin: Admin, session: Database
+) -> CustomerDetailResponse:
     eligible = service.eligible_customer(session, customer_id)
     if eligible is None:
         raise service.ineligible_customer()
@@ -174,7 +186,7 @@ def get_customer(customer_id: UUID, session: Database) -> CustomerDetailResponse
         .where(SplitRule.user_id == customer_id, SplitRule.status == "active")
         .order_by(SplitRule.priority, SplitRule.created_at, SplitRule.id)
     )
-    return CustomerDetailResponse(
+    detail = CustomerDetailResponse(
         **customer_response(*eligible).model_dump(),
         rules=[
             RuleResponse(
@@ -191,6 +203,15 @@ def get_customer(customer_id: UUID, session: Database) -> CustomerDetailResponse
             for rule, destination_name in rules
         ],
     )
+    record_read(
+        session,
+        request,
+        admin,
+        "admin.simulator_customer_viewed",
+        target_type="user",
+        target_id=str(customer_id),
+    )
+    return detail
 
 
 @router.post("", status_code=201)
@@ -230,6 +251,8 @@ class PayInDetailResponse(PayInResponse):
 
 @router.get("")
 def list_pay_ins(
+    request: Request,
+    admin: Admin,
     session: Database,
     customer_id: UUID | None = None,
     status: Literal["scheduled", "credited", "failed"] | None = None,
@@ -248,16 +271,28 @@ def list_pay_ins(
         .limit(limit)
         .offset(offset)
     )
-    return PayInListResponse(
+    page = PayInListResponse(
         total=total or 0,
         limit=limit,
         offset=offset,
         items=[pay_in_response(session, row) for row in rows],
     )
+    record_read(
+        session,
+        request,
+        admin,
+        "admin.pay_ins_listed",
+        target_type="user",
+        target_id=str(customer_id) if customer_id else None,
+        metadata={"user_ids": sorted({str(item.customer_id) for item in page.items})},
+    )
+    return page
 
 
 @router.get("/{reference}")
-def get_pay_in(reference: str, session: Database) -> PayInDetailResponse:
+def get_pay_in(
+    reference: str, request: Request, admin: Admin, session: Database
+) -> PayInDetailResponse:
     """Inspect one run: submitted and confirmed amount, each rule's outcome, remainder."""
     pay_in = service.get_request(session, reference)
     base = pay_in_response(session, pay_in)
@@ -269,11 +304,21 @@ def get_pay_in(reference: str, session: Database) -> PayInDetailResponse:
         execution = split_service.execution_for_payment(session, payment.id)
         if execution is not None:
             split = split_service.get_execution(session, execution_id=execution.id, owner_id=None)
-    return PayInDetailResponse(
+    detail = PayInDetailResponse(
         **base.model_dump(),
         salary_payment_id=payment.id if payment is not None else None,
         split=split,
     )
+    record_read(
+        session,
+        request,
+        admin,
+        "admin.pay_in_viewed",
+        target_type="user",
+        target_id=str(base.customer_id),
+        metadata={"reference": base.reference},
+    )
+    return detail
 
 
 @router.post("/{reference}/replay")

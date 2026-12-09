@@ -61,7 +61,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 | Transfers | Outbox-driven dispatch, status reconciliation, transfer webhooks |
 | Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
 | Notifications | Email and in-app notification on salary received, successful payout, and failed or reversed payout |
-| Operations | Audit log, rate limiting, health probes, admin pay-in simulator |
+| Operations | Audit log, rate limiting, health probes, admin inspection API, admin pay-in simulator |
 
 ## Requirements
 
@@ -227,10 +227,15 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 | Transactions | `GET /transactions`, `/transactions/statement`, `/transactions/{id}`, `/transactions/{id}/receipt` |
 | Notifications | `GET /notifications`, `POST /notifications/{id}/read` |
 | Webhooks | `POST /webhooks/payments`, `/webhooks/transfers`, `/webhooks/kyc` (signature-verified) |
-| Admin | `GET /admin/ping`, `/admin/simulated-pay-ins` (not in production) |
+| Admin | `GET /admin/ping`, `/admin/overview`, `/admin/users`, `/admin/salary-payments`, `/admin/audit-logs`, `/admin/simulated-pay-ins` (not in production) |
 | Ops | `GET /health/live`, `GET /health/ready` |
 
 State-changing money routes (`run-now`, `move-to-salary`) require an `Idempotency-Key` header.
+
+The admin inspection routes (`users`, `salary-payments`, `audit-logs`) take `limit` (1 to 100) and
+`cursor`, and return `{items, next_cursor}`. They mask email, phone, identity and account numbers
+and IP addresses. Every admin read of user data, including the simulator's, is written to
+`audit_logs`.
 Repeating a request with the same key never repeats the effect.
 
 ## Testing and code quality

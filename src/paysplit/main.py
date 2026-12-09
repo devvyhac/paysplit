@@ -22,6 +22,7 @@ from paysplit.common.errors import ServiceUnavailableError, register_exception_h
 from paysplit.common.logging import configure_logging
 from paysplit.common.middleware import RequestContextMiddleware
 from paysplit.common.rate_limit import InMemoryRateLimiter
+from paysplit.modules.admin.router import router as admin_inspection_router
 from paysplit.modules.auth.dependencies import public_route
 from paysplit.modules.auth.router import admin_router
 from paysplit.modules.auth.router import router as auth_router
@@ -158,6 +159,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(admin_router, prefix="/api/v1")
+    app.include_router(admin_inspection_router, prefix="/api/v1")
     app.include_router(users_router, prefix="/api/v1")
     app.include_router(kyc_router, prefix="/api/v1")
     app.include_router(collection_accounts_router, prefix="/api/v1")
