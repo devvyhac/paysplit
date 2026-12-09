@@ -43,7 +43,15 @@ export interface SimulatedPayIn {
   credited_at: string | null;
   failure_code: string | null;
   duplicate: boolean;
-  split_status: 'queued' | null;
+  split_status:
+    | 'queued'
+    | 'processing'
+    | 'pending'
+    | 'successful'
+    | 'partially_completed'
+    | 'failed'
+    | 'not_executed'
+    | null;
 }
 
 export const adminSimulatedPayIns = {

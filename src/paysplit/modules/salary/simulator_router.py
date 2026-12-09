@@ -21,8 +21,10 @@ from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.rules.models import SplitRule
 from paysplit.modules.salary import simulator_service as service
-from paysplit.modules.salary.models import SimulatedPayIn
+from paysplit.modules.salary.models import SalaryPayment, SimulatedPayIn
+from paysplit.modules.splits.models import SplitExecution
 from paysplit.modules.wallets.models import Wallet
+from paysplit.worker import Job
 
 Admin = Annotated[User, Depends(require_admin)]
 Database = Annotated[Session, Depends(get_db)]
@@ -84,7 +86,18 @@ class PayInResponse(BaseModel):
     credited_at: datetime | None
     failure_code: str | None
     duplicate: bool
-    split_status: Literal["queued"] | None
+    split_status: (
+        Literal[
+            "queued",
+            "processing",
+            "pending",
+            "successful",
+            "partially_completed",
+            "failed",
+            "not_executed",
+        ]
+        | None
+    )
 
 
 def customer_response(user: User, account: CollectionAccount) -> CustomerResponse:
@@ -101,7 +114,32 @@ def customer_response(user: User, account: CollectionAccount) -> CustomerRespons
     )
 
 
-def pay_in_response(pay_in: SimulatedPayIn, *, duplicate: bool = False) -> PayInResponse:
+def pay_in_response(
+    session: Session, pay_in: SimulatedPayIn, *, duplicate: bool = False
+) -> PayInResponse:
+    split_status = None
+    if pay_in.status == "credited":
+        payment = session.scalar(
+            select(SalaryPayment).where(SalaryPayment.provider_reference == pay_in.reference)
+        )
+        if payment is None:
+            split_status = "queued"
+        else:
+            execution = session.scalar(
+                select(SplitExecution).where(SplitExecution.salary_payment_id == payment.id)
+            )
+            if execution is not None:
+                split_status = execution.status
+            else:
+                job = session.scalar(
+                    select(Job).where(Job.idempotency_key == f"split:{payment.id}")
+                )
+                split_status = {
+                    "pending": "queued",
+                    "processing": "processing",
+                    "completed": "not_executed",
+                    "dead_letter": "failed",
+                }.get(job.status if job is not None else "pending", "queued")
     return PayInResponse(
         reference=pay_in.reference,
         customer_id=pay_in.customer_id,
@@ -113,7 +151,7 @@ def pay_in_response(pay_in: SimulatedPayIn, *, duplicate: bool = False) -> PayIn
         credited_at=pay_in.credited_at,
         failure_code=pay_in.failure_code,
         duplicate=duplicate,
-        split_status="queued" if pay_in.status == "credited" else None,
+        split_status=split_status,
     )
 
 
@@ -174,12 +212,12 @@ def submit_pay_in(
     )
     session.commit()
     response.status_code = 200 if duplicate else (202 if pay_in.status == "scheduled" else 201)
-    return pay_in_response(pay_in, duplicate=duplicate)
+    return pay_in_response(session, pay_in, duplicate=duplicate)
 
 
 @router.get("/{reference}")
 def get_pay_in(reference: str, session: Database) -> PayInResponse:
-    return pay_in_response(service.get_request(session, reference))
+    return pay_in_response(session, service.get_request(session, reference))
 
 
 @router.post("/{reference}/replay")
@@ -198,4 +236,4 @@ def replay_pay_in(reference: str, admin: Admin, session: Database) -> PayInRespo
             metadata={"duplicate": duplicate},
         )
         session.commit()
-    return pay_in_response(pay_in, duplicate=duplicate)
+    return pay_in_response(session, pay_in, duplicate=duplicate)

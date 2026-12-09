@@ -29,6 +29,10 @@ class SalaryPayment(TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("amount_kobo > 0", name="ck_salary_payments_positive_amount"),
         CheckConstraint("status IN ('credited', 'unmatched')", name="ck_salary_payments_status"),
+        CheckConstraint(
+            "funding_provenance IN ('simulated', 'provider_verified', 'unknown')",
+            name="ck_salary_payments_funding_provenance",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -60,6 +64,7 @@ class SalaryPayment(TimestampMixin, Base):
     amount_kobo: Mapped[int] = mapped_column(BigInteger, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="NGN")
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    funding_provenance: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
     paid_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     raw_metadata: Mapped[dict[str, Any]] = mapped_column(
         JSON().with_variant(JSONB(), "postgresql"),

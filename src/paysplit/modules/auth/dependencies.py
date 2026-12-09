@@ -6,6 +6,7 @@ import uuid
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from paysplit.common.config import Settings
@@ -43,12 +44,14 @@ def public_route() -> None:
     return None
 
 
-def current_user(
+def _authenticated_user(
     request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    session: Session = Depends(get_db),
+    credentials: HTTPAuthorizationCredentials | None,
+    session: Session,
+    *,
+    allow_inactive: bool,
 ) -> User:
-    """Validate Bearer JWT and return the active User."""
+    """Validate a Bearer JWT and return its user, optionally before route-level gating."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise UnauthorizedError(
             code="MISSING_TOKEN",
@@ -70,8 +73,12 @@ def current_user(
             message="Invalid access token subject.",
         ) from exc
 
+    if request.url.path == "/api/v1/splits/preview":
+        # The preview reads several related rows and promises one consistent view.
+        # Do this before the authentication SELECT starts the request transaction.
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
     user = session.get(User, user_id)
-    if user is None or user.status != "active":
+    if user is None or (not allow_inactive and user.status != "active"):
         raise UnauthorizedError(
             code="INVALID_TOKEN",
             message="User account is unavailable.",
@@ -79,8 +86,36 @@ def current_user(
     return user
 
 
+def current_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    session: Session = Depends(get_db),
+) -> User:
+    """Validate Bearer JWT and return the active User."""
+    return _authenticated_user(request, credentials, session, allow_inactive=False)
+
+
+def current_split_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    session: Session = Depends(get_db),
+) -> User:
+    """Authenticate split requests so split-specific gates can return 403 for inactive users."""
+    return _authenticated_user(request, credentials, session, allow_inactive=True)
+
+
 def require_verified_email(user: User = Depends(current_user)) -> User:
     """Require an authenticated user whose email address has been verified."""
+    if user.email_verified_at is None:
+        raise ForbiddenError(
+            code="EMAIL_NOT_VERIFIED",
+            message="Please verify your email address before continuing.",
+        )
+    return user
+
+
+def require_verified_split_email(user: User = Depends(current_split_user)) -> User:
+    """Require verified email while leaving split eligibility to its 403 domain gate."""
     if user.email_verified_at is None:
         raise ForbiddenError(
             code="EMAIL_NOT_VERIFIED",

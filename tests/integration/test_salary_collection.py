@@ -263,9 +263,10 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
                 "outcome": "unmatched",
             }
 
-        # Verify worker does not dead-letter execute_split (AD-10)
+        # The worker consumes the queued execute_split job and leaves a payment
+        # without active rules unexecuted for explicit Run Now or the sweep.
         processed = run_once(pg_session_factory, _StubEmailProvider())
-        assert processed == 0
+        assert processed == 1
 
         with pg_session_factory() as session:
             verification = verify_account(session, ledger_account_id)
@@ -295,7 +296,7 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
                 select(Job).where(Job.job_type == JOB_TYPE_EXECUTE_SPLIT)
             ).first()
             assert split_job is not None
-            assert split_job.status == "pending"
+            assert split_job.status == "completed"
             assert split_job.idempotency_key == f"split:{credited.id}"
 
             unmatched_audit = session.scalars(

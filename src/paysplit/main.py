@@ -30,6 +30,7 @@ from paysplit.modules.collection_accounts.router import router as collection_acc
 from paysplit.modules.kyc.router import router as kyc_router
 from paysplit.modules.rules.router import router as rules_router
 from paysplit.modules.salary.simulator_router import router as simulated_pay_ins_router
+from paysplit.modules.splits.router import router as splits_router
 from paysplit.modules.users.router import router as users_router
 from paysplit.modules.wallets.router import router as wallets_router
 from paysplit.modules.webhooks.router import router as webhooks_router
@@ -144,6 +145,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(banks_router, prefix="/api/v1")
     app.include_router(beneficiaries_router, prefix="/api/v1")
     app.include_router(simulated_pay_ins_router, prefix="/api/v1")
+    app.include_router(splits_router, prefix="/api/v1")
     app.include_router(webhooks_router, prefix="/api/v1")
 
     return app

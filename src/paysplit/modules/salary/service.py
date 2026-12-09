@@ -32,9 +32,7 @@ def process_pay_in_webhook(
         return "ignored"
 
     existing = session.scalars(
-        select(SalaryPayment).where(
-            SalaryPayment.provider_reference == event.provider_reference
-        )
+        select(SalaryPayment).where(SalaryPayment.provider_reference == event.provider_reference)
     ).first()
     if existing is not None:
         return "duplicate"
@@ -107,6 +105,15 @@ def process_pay_in_webhook(
         amount_kobo=event.amount_kobo,
         currency=event.currency,
         status="credited",
+        funding_provenance=(
+            "simulated"
+            if event.provider == "simulator"
+            or (
+                event.provider == "flutterwave"
+                and event.provider_reference.startswith("flutterwave:sim_")
+            )
+            else "provider_verified"
+        ),
         paid_at=event.paid_at,
         raw_metadata=raw_metadata,
     )

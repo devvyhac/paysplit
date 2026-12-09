@@ -34,7 +34,7 @@ JOB_TYPE_KYC_NOTIFICATION = "kyc_notification"
 JOB_TYPE_EXECUTE_SPLIT = "execute_split"
 JOB_TYPE_SIMULATED_PAY_IN = "simulated_pay_in"
 REGISTERED_JOB_TYPES: frozenset[str] = frozenset(
-    {JOB_TYPE_SEND_EMAIL, JOB_TYPE_KYC_NOTIFICATION}
+    {JOB_TYPE_SEND_EMAIL, JOB_TYPE_KYC_NOTIFICATION, JOB_TYPE_EXECUTE_SPLIT}
 )
 
 
@@ -77,9 +77,7 @@ class EmailLog(Base):
     """Immutable log of outbound email delivery attempts (with masked recipient)."""
 
     __tablename__ = "email_logs"
-    __table_args__ = (
-        CheckConstraint("status IN ('sent', 'failed')", name="ck_email_logs_status"),
-    )
+    __table_args__ = (CheckConstraint("status IN ('sent', 'failed')", name="ck_email_logs_status"),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -415,6 +413,66 @@ def _process_due_simulated_pay_in(session: Session, *, max_attempts: int) -> boo
     return True
 
 
+def _process_split_job(
+    session_factory: sessionmaker[Session], job: Job, *, max_attempts: int
+) -> None:
+    """Run authoritative payment data through the same transaction as Run Now."""
+    from paysplit.common.errors import AppError
+    from paysplit.modules.salary.models import SalaryPayment
+    from paysplit.modules.splits import service as split_service
+
+    payment_id_raw = job.payload.get("salary_payment_id")
+    with session_factory() as session:
+        db_job = session.get(Job, job.id)
+        try:
+            payment_id = uuid.UUID(str(payment_id_raw))
+            payment = session.get(SalaryPayment, payment_id)
+            if payment is None or payment.user_id is None:
+                if db_job is not None:
+                    db_job.status = "completed"
+                session.commit()
+                return
+            # Only reservation readiness is retried here. Eligibility/no-rules blocks
+            # stay unexecuted for explicit Run Now or the 4.3 sweep.
+            try:
+                advisory = split_service.preview_split(
+                    session, payment_id=payment.id, owner_id=payment.user_id
+                )
+                defer = "BENEFICIARY_RESERVATION_UNAVAILABLE" in advisory["blockers"]
+            except AppError:
+                defer = False
+            if defer:
+                attempts = db_job.attempts if db_job is not None else job.attempts
+                if db_job is not None:
+                    db_job.status = "pending" if attempts < max_attempts else "dead_letter"
+                    db_job.locked_at = None
+                    db_job.run_at = datetime.now(UTC) + timedelta(seconds=min(300, 2**attempts))
+                    db_job.last_error = "Beneficiary reservations await split execution story 4.2"
+                session.commit()
+                return
+            split_service.execute_split(session, payment_id=payment.id, trigger="automatic")
+            if db_job is not None:
+                db_job.status = "completed"
+                db_job.locked_at = None
+                db_job.last_error = None
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            with session_factory() as retry_session:
+                retry_job = retry_session.get(Job, job.id)
+                if retry_job is not None:
+                    retry_job.last_error = scrub_string(f"{type(exc).__name__}: {exc}")[:1000]
+                    retry_job.locked_at = None
+                    if retry_job.attempts < max_attempts:
+                        retry_job.status = "pending"
+                        retry_job.run_at = datetime.now(UTC) + timedelta(
+                            seconds=min(300, 2**retry_job.attempts)
+                        )
+                    else:
+                        retry_job.status = "dead_letter"
+                    retry_session.commit()
+
+
 def run_once(
     session_factory: sessionmaker[Session],
     email_provider: EmailProvider,
@@ -449,6 +507,8 @@ def run_once(
                 job,
                 max_attempts=max_attempts,
             )
+        elif job.job_type == JOB_TYPE_EXECUTE_SPLIT:
+            _process_split_job(session_factory, job, max_attempts=max_attempts)
         else:
             with session_factory() as session:
                 db_job = session.get(Job, job.id)

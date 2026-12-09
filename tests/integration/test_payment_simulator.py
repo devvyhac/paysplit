@@ -23,6 +23,7 @@ from paysplit.modules.kyc.models import KycVerification
 from paysplit.modules.ledger.models import LedgerAccount, LedgerEntry
 from paysplit.modules.salary import simulator_service
 from paysplit.modules.salary.models import SalaryPayment, SimulatedPayIn
+from paysplit.modules.splits.models import SplitExecution
 from paysplit.modules.webhooks.models import ProviderEvent
 from paysplit.worker import (
     JOB_TYPE_EXECUTE_SPLIT,
@@ -260,10 +261,12 @@ def test_admin_delay_survives_interruption_and_concurrent_replay(
                 range(4),
             )
         )
-    assert sum(processed) == 1
+    # Confirmed pay-in delivery and its newly registered split job both occupy a
+    # worker batch slot. The second job allocates the configured wallet rule.
+    assert sum(processed) == 2
     status = client.get(f"{BASE}/{reference}", headers=admin_headers).json()
     assert status["status"] == "credited"
-    assert status["split_status"] == "queued"
+    assert status["split_status"] == "successful"
     assert status["account_number"] == first_number
     with ThreadPoolExecutor(max_workers=4) as pool:
         replays = list(
@@ -272,8 +275,17 @@ def test_admin_delay_survives_interruption_and_concurrent_replay(
             )
         )
     assert all(response.status_code == 200 and response.json()["duplicate"] for response in replays)
-    assert _balances(pg_session_factory) == {first.id: 300_000, second.id: 0}
+    assert _balances(pg_session_factory) == {first.id: 299_900, second.id: 0}
     with pg_session_factory() as session:
+        wallet_balance = session.scalar(
+            select(LedgerAccount.cached_balance).where(
+                LedgerAccount.user_id == first.id,
+                LedgerAccount.account_type == "wallet",
+            )
+        )
+        assert wallet_balance == 100
+        execution = session.scalars(select(SplitExecution)).one()
+        assert (execution.trigger, execution.status) == ("automatic", "successful")
         event = session.scalars(select(ProviderEvent)).one()
         assert event.provider == "simulator"
         assert event.event_key == reference
@@ -356,7 +368,9 @@ def test_immediate_recheck_and_gateway_isolation(scenario, pg_session_factory, m
             .values(overall_status="reverification_required")
         )
         session.commit()
-    assert run_once(pg_session_factory, _StubEmailProvider(), simulator_enabled=True) == 1
+    # Drain the queued automatic split from the immediate credit, then process
+    # the due simulator request that fails its fresh eligibility check.
+    assert run_once(pg_session_factory, _StubEmailProvider(), simulator_enabled=True) == 2
     failed = client.get(f"{BASE}/{reference}", headers=admin_headers).json()
     assert (failed["status"], failed["failure_code"]) == (
         "failed",

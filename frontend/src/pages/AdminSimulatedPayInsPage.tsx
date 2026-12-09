@@ -157,7 +157,12 @@ export function AdminSimulatedPayInsPage() {
                   <p className="break-all">{result.reference}</p>
                   <p>{result.amount_kobo.toLocaleString()} kobo · Account {result.account_number}</p>
                   <p>{result.credited_at ? 'Credited' : 'Scheduled'} {new Date(result.credited_at ?? result.scheduled_at).toLocaleString()}</p>
-                  {result.split_status === 'queued' && <p>Split job queued. Split processing is pending implementation.</p>}
+                  {result.split_status === 'queued' && <p>Split job queued.</p>}
+                  {(result.split_status === 'processing' || result.split_status === 'pending') && <p>Split processing is underway.</p>}
+                  {result.split_status === 'successful' && <p>Split completed successfully.</p>}
+                  {result.split_status === 'partially_completed' && <p>Split partially completed.</p>}
+                  {result.split_status === 'failed' && <p>Split execution failed.</p>}
+                  {result.split_status === 'not_executed' && <p>No split execution was committed; check eligibility and active rules.</p>}
                   {result.duplicate && <p>Duplicate acknowledged.</p>}
                   {result.failure_code && <p>{result.failure_code === 'SIMULATOR_CUSTOMER_INELIGIBLE'
                     ? 'The customer is no longer eligible.' : 'Delivery failed after retrying.'}</p>}

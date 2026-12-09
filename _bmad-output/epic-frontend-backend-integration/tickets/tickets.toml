@@ -51,3 +51,12 @@ description = "Users can manage destination rules and see their next expected sa
 covers = ["REQ-06"]
 after = [2, 5]
 refine = true
+
+[[entry]]
+id = 7
+type = "story"
+title = "Connect split preview and Run Now to the backend"
+description = "Users can preview and confirm a split for an owned confirmed salary payment using the backend planner and idempotent Run Now API."
+covers = ["REQ-07"]
+after = [4, 5, 6]
+refine = true
