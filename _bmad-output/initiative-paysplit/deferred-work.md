@@ -6,7 +6,7 @@
 - source_plan: `_bmad-output/epic-frontend-backend-integration/tickets/story-connect-salary-account-plan.md`
   summary: Complete merchant-specific Paystack DVA sandbox verification.
   status: blocked
-  evidence: The local Chromium fixture passed. The live browser sequence requires a DVA-enabled Nigerian merchant test key. See [frontend Story 3](../epic-frontend-backend-integration/tickets/story-connect-salary-account.md#provider-verification-remaining).
+  evidence: The local Chromium fixture passed. With the test key configured, Paystack returned HTTP 403 and reported `feature_unavailable` on read-only DVA checks. The merchant needs Paystack DVA access before the live browser acceptance check can pass. See [frontend Story 3](../epic-frontend-backend-integration/tickets/story-connect-salary-account.md#provider-verification-remaining).
 - source_plan: `_bmad-output/epic-frontend-backend-integration/tickets/story-verify-ledger-backed-balance.md`
   summary: Verify that the dashboard reflects a confirmed salary pay-in exactly once.
   status: blocked
