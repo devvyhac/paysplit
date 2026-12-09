@@ -21,6 +21,7 @@ from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.ledger.models import LedgerAccount
 from paysplit.modules.rules.service import destination_rule_summaries
 from paysplit.modules.splits.models import WalletSalaryRequest
+from paysplit.modules.transactions.service import destination_totals
 from paysplit.modules.wallets.models import Wallet
 from paysplit.modules.wallets.schemas import (
     WalletCreateRequest,
@@ -36,6 +37,7 @@ def _to_response(
     wallet: Wallet,
     *,
     balance_kobo: int,
+    totals: dict[tuple[str, uuid.UUID], int],
     existing_rule: ExistingRuleSummary | None = None,
 ) -> WalletResponse:
     return WalletResponse(
@@ -45,6 +47,8 @@ def _to_response(
         description=wallet.description,
         target_amount_kobo=wallet.target_amount_kobo,
         balance_kobo=balance_kobo,
+        total_allocated_kobo=totals.get(("wallet_allocation", wallet.id), 0),
+        total_moved_back_kobo=totals.get(("wallet_to_salary", wallet.id), 0),
         currency=wallet.currency,
         ledger_account_id=wallet.ledger_account_id,
         existing_rule=existing_rule,
@@ -143,7 +147,7 @@ def create_wallet(
     )
     session.commit()
     session.refresh(wallet)
-    return _to_response(wallet, balance_kobo=0)
+    return _to_response(wallet, balance_kobo=0, totals={})
 
 
 def list_wallets(
@@ -184,10 +188,12 @@ def list_wallets(
         balances_by_account = {acct.id: int(acct.cached_balance) for acct in accounts}
 
     rules = destination_rule_summaries(session, user.id, "wallet", [w.id for w in page_rows])
+    totals = destination_totals(session, user_id=user.id)
     items = [
         _to_response(
             w,
             balance_kobo=balances_by_account.get(w.ledger_account_id, 0),
+            totals=totals,
             existing_rule=rules.get(w.id),
         )
         for w in page_rows
@@ -205,7 +211,12 @@ def get_wallet(
     wallet = _get_owned_active_wallet(session, user_id=user.id, wallet_id=wallet_id)
     balance_kobo = ledger_service.get_account_balance(session, wallet.ledger_account_id)
     rules = destination_rule_summaries(session, user.id, "wallet", [wallet.id])
-    return _to_response(wallet, balance_kobo=balance_kobo, existing_rule=rules.get(wallet.id))
+    return _to_response(
+        wallet,
+        balance_kobo=balance_kobo,
+        totals=destination_totals(session, user_id=user.id),
+        existing_rule=rules.get(wallet.id),
+    )
 
 
 def update_wallet(
@@ -247,7 +258,12 @@ def update_wallet(
     session.refresh(wallet)
     balance_kobo = ledger_service.get_account_balance(session, wallet.ledger_account_id)
     rules = destination_rule_summaries(session, user.id, "wallet", [wallet.id])
-    return _to_response(wallet, balance_kobo=balance_kobo, existing_rule=rules.get(wallet.id))
+    return _to_response(
+        wallet,
+        balance_kobo=balance_kobo,
+        totals=destination_totals(session, user_id=user.id),
+        existing_rule=rules.get(wallet.id),
+    )
 
 
 def archive_wallet(
@@ -303,7 +319,8 @@ def archive_wallet(
     )
     session.commit()
     session.refresh(wallet)
-    return _to_response(wallet, balance_kobo=0)
+    totals = destination_totals(session, user_id=user.id)
+    return _to_response(wallet, balance_kobo=0, totals=totals)
 
 
 def move_wallet_to_salary(

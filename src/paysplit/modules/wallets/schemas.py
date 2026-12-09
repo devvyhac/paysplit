@@ -50,6 +50,8 @@ class WalletResponse(BaseResponse):
     description: str | None = None
     target_amount_kobo: int | None = None
     balance_kobo: int
+    total_allocated_kobo: int
+    total_moved_back_kobo: int
     currency: str
     ledger_account_id: uuid.UUID
     existing_rule: ExistingRuleSummary | None = None

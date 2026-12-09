@@ -394,3 +394,38 @@ def test_run_covers_all_unsplit_payments_with_percentage_of_total(split_api, pg_
     again = client.post("/api/v1/splits/preview", headers=headers, json={})
     assert again.status_code == 409
     assert again.json()["error"]["code"] == "NO_UNSPLIT_PAYMENT"
+
+
+def test_wallet_totals_and_profile_dates_come_from_the_backend(split_api, pg_session_factory):
+    client, _user, headers, _settings = split_api
+    wallet_id, payment_id = _prepare(split_api, pg_session_factory, "wallet-totals")
+    run = client.post(
+        "/api/v1/splits/run-now",
+        headers=headers | {"Idempotency-Key": "totals-run"},
+        json={"salary_payment_id": str(payment_id), "confirm": True},
+    )
+    assert run.status_code == 200, run.text
+    moved = client.post(
+        f"/api/v1/wallets/{wallet_id}/move-to-salary",
+        headers=headers | {"Idempotency-Key": "totals-move"},
+        json={"amount_kobo": 10_000},
+    )
+    assert moved.status_code == 200, moved.text
+
+    for wallet in (
+        client.get(f"/api/v1/wallets/{wallet_id}", headers=headers).json(),
+        client.get("/api/v1/wallets", headers=headers).json()["items"][0],
+    ):
+        assert wallet["balance_kobo"] == 15_000
+        assert wallet["total_allocated_kobo"] == 25_000
+        assert wallet["total_moved_back_kobo"] == 10_000
+
+    profile = client.put(
+        "/api/v1/me/profile",
+        headers=headers,
+        json={"country": "NG", "phone": "08031234567", "expected_salary_day": 25},
+    )
+    assert profile.status_code == 200, profile.text
+    me = client.get("/api/v1/me", headers=headers).json()
+    assert me["created_at"]
+    assert me["profile"]["next_expected_salary_date"].endswith("-25")

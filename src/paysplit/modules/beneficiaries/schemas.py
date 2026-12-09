@@ -91,6 +91,7 @@ class BeneficiaryResponse(BaseResponse):
     account_number_masked: str
     account_last4: str
     account_name: str
+    total_sent_kobo: int
     narration: str | None = None
     existing_rule: ExistingRuleSummary | None = None
     removed_at: datetime | None = None

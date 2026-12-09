@@ -157,6 +157,18 @@ def _union(user_id: UUID) -> Any:
     return union_all(*parts).subquery("transactions")
 
 
+def destination_totals(session: Session, *, user_id: UUID) -> dict[tuple[str, UUID], int]:
+    """Successful money moved, keyed by (transaction type, wallet or beneficiary id)."""
+    union = _union(user_id)
+    destination = func.coalesce(union.c.wallet_id, union.c.beneficiary_id)
+    rows = session.execute(
+        select(union.c.type, destination, func.sum(union.c.amount_kobo))
+        .where(union.c.status == "success", destination.is_not(None))
+        .group_by(union.c.type, destination)
+    )
+    return {(kind, destination_id): int(total) for kind, destination_id, total in rows}
+
+
 def _filtered(
     user_id: UUID,
     *,

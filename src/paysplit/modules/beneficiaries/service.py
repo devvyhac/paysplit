@@ -28,6 +28,7 @@ from paysplit.modules.beneficiaries.schemas import (
     ResolvedAccountResponse,
 )
 from paysplit.modules.rules.service import destination_rule_summaries
+from paysplit.modules.transactions.service import destination_totals
 
 
 def _raise_provider_app_error(exc: PaymentProviderError) -> NoReturn:
@@ -42,6 +43,7 @@ def _raise_provider_app_error(exc: PaymentProviderError) -> NoReturn:
 def _to_response(
     beneficiary: Beneficiary,
     *,
+    totals: dict[tuple[str, uuid.UUID], int],
     existing_rule: ExistingRuleSummary | None = None,
 ) -> BeneficiaryResponse:
     masked = mask_identifier(f"000000{beneficiary.account_last4}", visible_digits=4)
@@ -54,6 +56,7 @@ def _to_response(
         account_number_masked=masked,
         account_last4=beneficiary.account_last4,
         account_name=beneficiary.account_name,
+        total_sent_kobo=totals.get(("beneficiary_transfer", beneficiary.id), 0),
         narration=beneficiary.narration,
         existing_rule=existing_rule,
         removed_at=beneficiary.removed_at,
@@ -181,7 +184,7 @@ def create_beneficiary(
         )
         session.commit()
         session.refresh(beneficiary)
-        return _to_response(beneficiary)
+        return _to_response(beneficiary, totals=destination_totals(session, user_id=user.id))
 
 
 def list_beneficiaries(
@@ -217,8 +220,11 @@ def list_beneficiaries(
         "beneficiary",
         [row.id for row in page_rows],
     )
+    totals = destination_totals(session, user_id=user.id)
     return BeneficiaryListResponse(
-        items=[_to_response(row, existing_rule=rules.get(row.id)) for row in page_rows],
+        items=[
+            _to_response(row, totals=totals, existing_rule=rules.get(row.id)) for row in page_rows
+        ],
         next_cursor=next_cursor,
     )
 
@@ -236,7 +242,11 @@ def get_beneficiary(
         beneficiary_id=beneficiary_id,
     )
     rules = destination_rule_summaries(session, user.id, "beneficiary", [beneficiary.id])
-    return _to_response(beneficiary, existing_rule=rules.get(beneficiary.id))
+    return _to_response(
+        beneficiary,
+        totals=destination_totals(session, user_id=user.id),
+        existing_rule=rules.get(beneficiary.id),
+    )
 
 
 def update_beneficiary(
@@ -330,7 +340,11 @@ def update_beneficiary(
         session.commit()
         session.refresh(beneficiary)
         rules = destination_rule_summaries(session, user.id, "beneficiary", [beneficiary.id])
-        return _to_response(beneficiary, existing_rule=rules.get(beneficiary.id))
+        return _to_response(
+            beneficiary,
+            totals=destination_totals(session, user_id=user.id),
+            existing_rule=rules.get(beneficiary.id),
+        )
 
 
 def remove_beneficiary(
@@ -360,4 +374,4 @@ def remove_beneficiary(
     )
     session.commit()
     session.refresh(beneficiary)
-    return _to_response(beneficiary)
+    return _to_response(beneficiary, totals=destination_totals(session, user_id=user.id))

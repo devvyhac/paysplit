@@ -17,6 +17,7 @@ class ProfileResponse(BaseResponse):
     country: str
     phone: str
     expected_salary_day: int | None = None
+    next_expected_salary_date: date | None = None
 
 
 class MeResponse(BaseResponse):
@@ -29,6 +30,7 @@ class MeResponse(BaseResponse):
     role: str
     status: str
     email_verified_at: datetime | None = None
+    created_at: datetime
     profile: ProfileResponse | None = None
 
 

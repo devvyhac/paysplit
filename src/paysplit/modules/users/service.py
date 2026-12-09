@@ -29,6 +29,19 @@ def _get_profile(session: Session, user_id: object) -> UserProfile | None:
     return session.scalars(select(UserProfile).where(UserProfile.user_id == user_id)).first()
 
 
+def _today() -> date:
+    return datetime.now(ZoneInfo("Africa/Lagos")).date()
+
+
+def _profile_response(profile: UserProfile) -> ProfileResponse:
+    response = ProfileResponse.model_validate(profile)
+    if profile.expected_salary_day is not None:
+        response.next_expected_salary_date = _next_salary_date(
+            profile.expected_salary_day, _today()
+        )
+    return response
+
+
 def get_me(session: Session, *, user: User) -> MeResponse:
     """Return the authenticated user and their profile if present."""
     profile = _get_profile(session, user.id)
@@ -40,7 +53,8 @@ def get_me(session: Session, *, user: User) -> MeResponse:
         role=user.role,
         status=user.status,
         email_verified_at=user.email_verified_at,
-        profile=ProfileResponse.model_validate(profile) if profile is not None else None,
+        created_at=user.created_at,
+        profile=_profile_response(profile) if profile is not None else None,
     )
 
 
@@ -144,7 +158,7 @@ def upsert_profile(
     )
     session.commit()
     session.refresh(profile)
-    return ProfileResponse.model_validate(profile)
+    return _profile_response(profile)
 
 
 def _next_salary_date(day: int, today: date) -> date:
@@ -186,8 +200,7 @@ def set_expected_salary_day(
         metadata={"fields": ["expected_salary_day"]},
     )
     session.commit()
-    today = datetime.now(ZoneInfo("Africa/Lagos")).date()
     return ExpectedSalaryDayResponse(
         expected_salary_day=day,
-        next_expected_salary_date=_next_salary_date(day, today),
+        next_expected_salary_date=_next_salary_date(day, _today()),
     )
