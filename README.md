@@ -8,11 +8,19 @@ double-entry ledger.
 Built with FastAPI, SQLAlchemy 2 and PostgreSQL. Payments run through Paystack, identity
 verification through Didit, and transactional email through Brevo.
 
+- **Live URL:** `[LIVE URL NOT YET ADDED]`
+- **Payouts can be mocked in test mode.** With `PAYSTACK_MOCK_TRANSFERS=true`, beneficiary
+  payouts are marked successful and no money reaches a bank account. See
+  [Mock payouts](#mock-payouts-test-mode).
+- **Why these tools:** [TOOL_CHOICES.md](TOOL_CHOICES.md) covers each main choice, its
+  trade-off and the code behind it.
+
 ## Contents
 
 - [How it works](#how-it-works)
 - [Features](#features)
 - [Requirements](#requirements)
+- [Tool choices](TOOL_CHOICES.md)
 - [Quick start](#quick-start)
 - [Configuration](#configuration)
 - [Running in the sandbox](#running-in-the-sandbox)
@@ -171,8 +179,10 @@ With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
 
 1. Register and verify the email address.
 2. Start KYC and provision the salary account.
-3. Create a wallet and a beneficiary. With a Paystack test key in development, any 10-digit
-   account number is accepted, because test keys allow only a few live account lookups a day.
+3. Create a wallet and a beneficiary. With these defaults the payment simulator accepts any
+   10-digit account number for the banks it lists. `PAYMENT_PROVIDER=paystack` with a test key
+   outside production does the same without a live lookup, because test keys allow only a few
+   a day.
 4. Create split rules.
 5. As an admin, create a simulated pay-in for the user's virtual account
    (`POST /api/v1/admin/simulated-pay-ins`).
@@ -191,17 +201,17 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 
 | Group | Routes |
 | --- | --- |
-| Auth | `POST /auth/register`, `/auth/verify-email`, `/auth/verify-email-otp`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/change-password`, `GET /auth/me` |
-| Profile | `GET`, `PATCH /me`, `PUT /me/profile` |
+| Auth | `POST /auth/register`, `/auth/verify-email`, `/auth/verify-email-otp`, `/auth/resend-verification`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/change-password`, `GET /auth/me` |
+| Profile | `GET`, `PATCH /me`, `PUT /me/profile`, `/me/expected-salary-day` |
 | KYC | `POST /kyc/start`, `/kyc/submit-code`, `/kyc/liveness`, `GET /kyc/status` |
 | Salary account | `POST`, `GET /salary-account`, `GET /salary-account/balance` |
 | Wallets | `GET`, `POST /wallets`, `GET`, `PATCH`, `DELETE /wallets/{id}`, `POST /wallets/{id}/move-to-salary` |
 | Banks and beneficiaries | `GET /banks`, `POST /beneficiaries/resolve`, `GET`, `POST /beneficiaries`, `GET`, `PATCH`, `DELETE /beneficiaries/{id}` |
 | Rules | `GET`, `POST /rules`, `GET`, `PATCH`, `DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause`, `/resume` |
-| Splits | `POST /splits/preview`, `POST /splits/run-now`, `GET /splits`, `GET /splits/{id}` |
+| Splits | `POST /splits/preview`, `POST /splits/run-now`, `GET /splits`, `GET /splits/{id}`, `POST /splits/{id}/retry-failed` |
 | Transactions | `GET /transactions`, `/transactions/statement`, `/transactions/{id}`, `/transactions/{id}/receipt` |
 | Webhooks | `POST /webhooks/payments`, `/webhooks/transfers`, `/webhooks/kyc` (signature-verified) |
-| Admin | `/admin/simulated-pay-ins` (development only) |
+| Admin | `GET /admin/ping`, `/admin/simulated-pay-ins` (not in production) |
 | Ops | `GET /health/live`, `GET /health/ready` |
 
 State-changing money routes (`run-now`, `move-to-salary`) require an `Idempotency-Key` header.
@@ -213,8 +223,16 @@ Integration tests run against a real PostgreSQL database and refuse to run again
 host. Point `TEST_DATABASE_URL` at a throwaway database, for example
 `postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test`.
 
+Alembic does not read `TEST_DATABASE_URL`, so override both of its URLs when migrating the test
+database. Otherwise it migrates the database named in `.env`.
+
 ```bash
-uv run alembic upgrade head          # against the test database
+TEST_DB=postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test
+docker compose exec postgres createdb -U paysplit paysplit_test   # once
+
+DATABASE_URL=$TEST_DB DIRECT_DATABASE_URL=$TEST_DB PAYOUT_FUNDING_MODE=simulator \
+  uv run alembic upgrade head
+export TEST_DATABASE_URL=$TEST_DB DIRECT_DATABASE_URL=
 uv run pytest tests/unit
 uv run pytest tests/integration tests/security
 uv run ruff check .
@@ -252,8 +270,8 @@ ports in `adapters/`, so the simulator and the real providers are interchangeabl
   account numbers unreadable.
 - Webhooks are verified by signature before any processing, and processed events are
   deduplicated.
-- Money moves only through the ledger, in integer kobo, with idempotency keys on every
-  state-changing money route.
+- Money moves only through the ledger, in integer kobo, and every ledger posting has an
+  idempotency key. `run-now` and `move-to-salary` also require one from the client.
 - Login, registration, resend and password-reset routes are rate limited. The limiter is
   in-memory and per instance.
 - Never commit `.env`. It is gitignored.
@@ -298,7 +316,7 @@ Other options: `--port 9000` and `--host 127.0.0.1`.
 2. Start the forwarder as above.
 3. Expose it: `ngrok http 9000`. (`ngrok.yml` tunnels port 8000 for PaySplit alone.)
 4. In the Paystack dashboard, go to Settings, then API Keys & Webhooks, and set the test
-   webhook URL to `https://<ngrok-host>/webhooks/paystack`.
+   webhook URL to `https://<ngrok-host>/api/v1/webhooks/payments`.
 
 Check it is up with `curl localhost:9000/health`, which lists the active targets.
 
@@ -312,5 +330,4 @@ Check it is up with `curl localhost:9000/health`, which lists the active targets
 - Every project receives every event. PaySplit stores pay-ins for accounts it does not own
   as `unmatched` and credits nobody.
 - Logs contain only target URLs and status codes, never event bodies.
-- To go back to PaySplit alone, set the Paystack webhook URL back to
-  `https://<ngrok-host>/api/v1/webhooks/payments` with ngrok on port 8000.
+- To go back to PaySplit alone, keep the same webhook path and run ngrok on port 8000.
