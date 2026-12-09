@@ -80,6 +80,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         and resolved_settings.PAYOUT_FUNDING_MODE == "simulator"
                     ),
                     "transfer_provider": build_transfer_provider(resolved_settings),
+                    "reconcile_interval_seconds": (
+                        resolved_settings.RECONCILIATION_INTERVAL_SECONDS
+                    ),
+                    "job_lease_seconds": resolved_settings.WORKER_JOB_LEASE_SECONDS,
                 },
                 name="paysplit-outbox-worker",
                 daemon=True,

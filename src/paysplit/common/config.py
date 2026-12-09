@@ -83,6 +83,10 @@ class Settings(BaseSettings):
     WORKER_POLL_MIN_SECONDS: float = Field(default=2.0, gt=0.0)
     WORKER_POLL_MAX_SECONDS: float = Field(default=60.0, gt=0.0)
     WORKER_MAX_ATTEMPTS: int = Field(default=5, ge=1)
+    # A job still `processing` after this long is treated as abandoned by a stopped worker.
+    # Keep it far above the slowest provider call.
+    WORKER_JOB_LEASE_SECONDS: float = Field(default=600.0, ge=60.0)
+    RECONCILIATION_INTERVAL_SECONDS: float = Field(default=300.0, gt=0.0)
 
     @field_validator("DATABASE_URL", "JWT_SECRET", "BREVO_API_KEY", "PII_ENCRYPTION_KEY")
     @classmethod

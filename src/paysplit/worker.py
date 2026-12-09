@@ -54,6 +54,16 @@ REGISTERED_JOB_TYPES: frozenset[str] = frozenset(
 )
 
 
+# An email cannot be looked up at the provider afterwards, so these jobs record whether the send
+# started: "claimed" is safe to run again after a crash, "sending" may already be delivered.
+EMAIL_JOB_TYPES: frozenset[str] = frozenset({JOB_TYPE_SEND_EMAIL, JOB_TYPE_KYC_NOTIFICATION})
+DELIVERY_STATE_KEY = "delivery_state"
+DELIVERY_CLAIMED = "claimed"
+DELIVERY_SENDING = "sending"
+DEFAULT_JOB_LEASE_SECONDS = 600.0
+DEFAULT_RECONCILIATION_INTERVAL_SECONDS = 300.0
+
+
 class Job(TimestampMixin, Base):
     """Transactional outbox & background job queue row claimed via FOR UPDATE SKIP LOCKED."""
 
@@ -173,8 +183,34 @@ def _claim_next_job(session: Session) -> Job | None:
     job.status = "processing"
     job.locked_at = now
     job.attempts += 1
+    if job.job_type in EMAIL_JOB_TYPES:
+        job.payload = {**job.payload, DELIVERY_STATE_KEY: DELIVERY_CLAIMED}
     session.commit()
     return job
+
+
+def _owned_job(session: Session, job: Job) -> Job | None:
+    """Lock the job row if this claim still holds it; None once it was reclaimed."""
+    db_job = session.scalar(
+        select(Job)
+        .where(Job.id == job.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if db_job is None or db_job.status != "processing" or db_job.attempts != job.attempts:
+        return None
+    return db_job
+
+
+def _start_delivery(session_factory: sessionmaker[Session], job: Job) -> bool:
+    """Commit that the send is starting. False means another worker owns the job now."""
+    with session_factory() as session:
+        db_job = _owned_job(session, job)
+        if db_job is None:
+            return False
+        db_job.payload = {**db_job.payload, DELIVERY_STATE_KEY: DELIVERY_SENDING}
+        session.commit()
+    return True
 
 
 def _process_email_job(
@@ -200,6 +236,8 @@ def _process_email_job(
 
     provider_name = getattr(email_provider, "provider_name", "email")
     result = None
+    if not _start_delivery(session_factory, job):
+        return
     try:
         result = email_provider.send(message)
         with session_factory() as session:
@@ -332,6 +370,8 @@ def _process_kyc_notification_job(
         idempotency_key=job.idempotency_key,
     )
     provider_name = getattr(email_provider, "provider_name", "email")
+    if not _start_delivery(session_factory, job):
+        return
     try:
         result = email_provider.send(message)
         with session_factory() as session:
@@ -482,6 +522,7 @@ _DEFINITE_FAILURE_CODES = frozenset(
     {"INVALID_BANK_ACCOUNT", "INVALID_TRANSFER", "PAYMENT_PROVIDER_NOT_CONFIGURED"}
 )
 _MAX_NOT_FOUND_VERIFIES = 3
+_NOT_FOUND_DETAIL = "TRANSFER_NOT_FOUND"
 
 
 def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, provider: Any) -> None:
@@ -510,8 +551,13 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
             select(BeneficiaryTransfer)
             .where(BeneficiaryTransfer.id == transfer_id)
             .with_for_update()
+            # The hint above is cached; without this a status committed meanwhile is not seen.
+            .execution_options(populate_existing=True)
         )
-        db_job = session.get(Job, job.id)
+        db_job = _owned_job(session, job)
+        if db_job is None:
+            # Reclaimed while this worker was stalled: the new owner handles the transfer.
+            return
         if transfer is None:
             if db_job:
                 db_job.status = "dead_letter"
@@ -655,18 +701,21 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
         if code in _DEFINITE_FAILURE_CODES and not verify_only:
             # The provider refused before accepting anything, so the reservation is released.
             status = "failed"
-        elif code == "TRANSFER_NOT_FOUND" and verify_only:
+        elif code == _NOT_FOUND_DETAIL and verify_only:
+            error = f"{_NOT_FOUND_DETAIL}: the provider has no transfer with this reference"
+            # Count only earlier "not found" answers: interrupted or unanswered lookups also
+            # leave attempt rows and must not bring the release of the money closer.
             with session_factory() as check:
-                verifies = check.scalar(
+                not_found = check.scalar(
                     select(func.count())
                     .select_from(TransferAttempt)
                     .where(
                         TransferAttempt.transfer_id == transfer_id,
-                        TransferAttempt.attempt_type == JOB_TYPE_VERIFY_TRANSFER,
+                        TransferAttempt.detail.startswith(_NOT_FOUND_DETAIL),
                     )
                 )
             # Never created at the provider (e.g. the request was lost): stop retrying.
-            if (verifies or 0) >= _MAX_NOT_FOUND_VERIFIES:
+            if (not_found or 0) + 1 >= _MAX_NOT_FOUND_VERIFIES:
                 status = "failed"
     with session_factory() as session:
         locked = session.scalar(
@@ -782,10 +831,18 @@ def run_forever(
     stop_event: threading.Event | None = None,
     simulator_enabled: bool = False,
     transfer_provider: Any | None = None,
+    reconcile_interval_seconds: float = DEFAULT_RECONCILIATION_INTERVAL_SECONDS,
+    job_lease_seconds: float = DEFAULT_JOB_LEASE_SECONDS,
 ) -> None:
-    """Run the jobs worker loop with exponential idle backoff (AD-8)."""
+    """Run the jobs worker loop with exponential idle backoff (AD-8) and reconciliation."""
+    from paysplit.modules.reconciliation.service import reconcile
+
     poll_interval = min_poll_seconds
+    next_reconciliation = time.monotonic()
     while stop_event is None or not stop_event.is_set():
+        if time.monotonic() >= next_reconciliation:
+            next_reconciliation = time.monotonic() + reconcile_interval_seconds
+            reconcile(session_factory, lease_seconds=job_lease_seconds, max_attempts=max_attempts)
         try:
             count = run_once(
                 session_factory,
@@ -857,6 +914,8 @@ def main() -> None:
                 settings.payment_simulator_enabled and settings.PAYOUT_FUNDING_MODE == "simulator"
             ),
             transfer_provider=build_transfer_provider(settings),
+            reconcile_interval_seconds=settings.RECONCILIATION_INTERVAL_SECONDS,
+            job_lease_seconds=settings.WORKER_JOB_LEASE_SECONDS,
         )
     finally:
         engine.dispose()

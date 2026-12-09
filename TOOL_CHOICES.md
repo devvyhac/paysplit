@@ -124,8 +124,9 @@ it looks the transfer up by our reference instead of sending it again.
 **Trade-off.**
 
 - Polling adds delay: an idle worker backs off, by default up to 60 seconds between checks.
-- A job left in `processing` by a worker that crashed mid-job is not picked up again. For a
-  payout, the money stays reserved until a transfer webhook or manual repair resolves it.
+- A job left in `processing` by a worker that crashed mid-job waits out a lease (default 10
+  minutes) before reconciliation reclaims it. An email whose send had started is not sent again,
+  so it may be lost ([`reconciliation/service.py`](src/paysplit/modules/reconciliation/service.py)).
 - The queue shares the database's capacity with the API.
 
 **Code.**

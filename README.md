@@ -114,6 +114,19 @@ Interactive API documentation is served at <http://localhost:8000/docs>.
 By default an embedded worker runs inside the API process. It sends email, dispatches
 transfers and reconciles their status. Set `RUN_EMBEDDED_WORKER=false` to run without it.
 
+### Reconciliation
+
+At startup and every `RECONCILIATION_INTERVAL_SECONDS` (default 300) the worker:
+
+- compares every ledger account's cached balance with the sum of its entries. A mismatch is
+  logged and written to `audit_logs` (`reconciliation.balance_mismatch`). Balances are never
+  changed automatically.
+- reclaims jobs left `processing` for longer than `WORKER_JOB_LEASE_SECONDS` (default 600). An
+  email whose send had already started is not sent again; it is dead-lettered and audited
+  (`reconciliation.email_delivery_unknown`).
+- re-queues `pending` or `processing` payouts that have no job. A `processing` payout is looked
+  up by its reference and is never submitted again.
+
 ## Configuration
 
 All settings are environment variables, read from `.env`. `.env.example` lists every one.
