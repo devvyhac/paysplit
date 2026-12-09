@@ -110,7 +110,7 @@ Salaried employees receive income into one account and manually distribute money
 
 **External Seams:**
 - **KYC Provider Port (`VerificationProvider`, Nigeria adapter e.g. Dojah):** Identity verification (`BVN`/`NIN`), liveness, status polling, signed webhooks.
-- **Payment Provider Port (`PaymentProvider`, e.g. Paystack test mode):** Virtual collection account provisioning, bank list/account resolution, pay-in webhooks, external transfers, transfer verification, sandbox pay-in simulation.
+- **Payment Provider Port (`PaymentProvider`, e.g. Flutterwave test mode):** Virtual collection account provisioning, bank list/account resolution, pay-in webhooks, external transfers, transfer verification, sandbox pay-in simulation.
 - **Email Provider Port (`EmailProvider`, e.g. Resend/Brevo/Mailtrap):** Transactional emails (verification, KYC result, salary received, disbursement receipts, failure alerts).
 
 ```mermaid
@@ -118,7 +118,7 @@ flowchart LR
     Clients["Web / Mobile / Admin API Consumers"] -->|"REST JSON + JWT"| API["PaySplit Core API & Ledger"]
     API -->|"VerificationProvider"| KYC["Nigeria KYC Sandbox (Dojah)"]
     KYC -->|"Signed KYC Webhooks"| API
-    API -->|"PaymentProvider"| Pay["Payment Sandbox (Paystack)"]
+    API -->|"PaymentProvider"| Pay["Payment Sandbox (Flutterwave)"]
     Pay -->|"Signed Pay-In / Transfer Webhooks"| API
     API -->|"EmailProvider"| Email["Transactional Email Sandbox"]
 ```
@@ -214,7 +214,7 @@ flowchart LR
 
 | ID | Decision / Question | Owner | Needed By |
 | --- | --- | --- | --- |
-| **OQ-1** | Confirm exact sandbox providers (e.g., Paystack + Dojah + Resend/Mailtrap) and free-tier host (Render/Railway/Neon/Supabase) | Backend Engineer | Before E01/E02 implementation |
+| **OQ-1** | Confirm exact sandbox providers (e.g., Flutterwave + Dojah + Resend/Mailtrap) and free-tier host (Render/Railway/Neon/Supabase) | Backend Engineer | Before E01/E02 implementation |
 | **OQ-2** | Confirm whether chosen payment sandbox supports Wallet-to-salary internal movement (P1) | Backend Engineer | Before E03/E04 |
 | **OQ-3** | Confirm equal-priority rule tie-breaker (`created_at` ascending) | Product / Backend | Before E04 |
 | **OQ-4** | Confirm tiered `transaction_limits` caps (per-transfer, daily, monthly in kobo) | Product / Backend | Before E01/E04 |

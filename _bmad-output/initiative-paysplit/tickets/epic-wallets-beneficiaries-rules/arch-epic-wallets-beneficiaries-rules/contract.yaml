@@ -5,7 +5,7 @@ version: "1.0.0"
 ports:
   PaymentProvider_E03_extensions:
     path: src/paysplit/adapters/payment/port.py
-    adapter: src/paysplit/adapters/payment/paystack.py
+    adapter: src/paysplit/adapters/payment/flutterwave.py
     methods:
       - name: list_banks
         args: [country]

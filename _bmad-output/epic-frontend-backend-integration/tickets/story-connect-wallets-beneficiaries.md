@@ -1,7 +1,7 @@
 ---
 id: 5
 type: story
-title: "Connect wallets and beneficiaries CRUD with Paystack bank resolution"
+title: "Connect wallets and beneficiaries CRUD with Flutterwave bank resolution"
 parent: epic-frontend-backend-integration
 covers: [REQ-05]
 context:
@@ -16,11 +16,11 @@ hitl: false
 risk: medium
 ---
 
-# Connect wallets and beneficiaries CRUD with Paystack bank resolution
+# Connect wallets and beneficiaries CRUD with Flutterwave bank resolution
 
 ## Description
 
-Signed-in users can create, edit, and archive purpose-based Wallets backed by zero-balance ledger accounts, and list banks, resolve account names via Paystack, and create, edit, and soft-remove masked Beneficiaries through the existing frontend.
+Signed-in users can create, edit, and archive purpose-based Wallets backed by zero-balance ledger accounts, and list banks, resolve account names via Flutterwave, and create, edit, and soft-remove masked Beneficiaries through the existing frontend.
 
 ## Requirements
 

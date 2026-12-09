@@ -21,8 +21,8 @@ references = [
 [[entry]]
 id = 2
 type = "story"
-title = "Paystack virtual collection account, pay-in webhook & sandbox simulation"
-description = "A KYC-approved user provisions a dedicated Paystack virtual collection account, and signed pay-in webhooks (or simulate_pay_in()) credit the salary ledger once per provider_reference and enqueue a split job. A person configures Paystack test-mode keys."
+title = "Flutterwave virtual collection account, pay-in webhook & sandbox simulation"
+description = "A KYC-approved user provisions a dedicated Flutterwave virtual collection account, and signed pay-in webhooks (or simulate_pay_in()) credit the salary ledger once per provider_reference and enqueue a split job. A person configures Flutterwave test-mode keys."
 verify = "Provision virtual account idempotently, fire 5 concurrent signed pay-in webhooks against real Postgres, and assert 1 salary_payments row, 1 ledger credit, and 1 enqueued split job."
 covers = ["E02-REQ-05", "E02-REQ-06", "E02-REQ-07", "E02-REQ-08"]
 okrs = ["OKR-1", "OKR-2", "OKR-3", "OKR-4"]

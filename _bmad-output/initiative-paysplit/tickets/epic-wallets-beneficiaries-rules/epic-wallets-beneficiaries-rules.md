@@ -32,7 +32,7 @@ risk: medium
 
 ## Description
 
-Delivers CRUD APIs for purpose-based **Wallets** (backed by zero-balance ledger accounts), external **Beneficiaries** (with bank list, Paystack account-name resolution, and encrypted account numbers), priority-ordered **Split Rules** (max 1 non-deleted per destination), and expected salary date configuration (absorbing Master Spec `E4` and `E5-S5`).
+Delivers CRUD APIs for purpose-based **Wallets** (backed by zero-balance ledger accounts), external **Beneficiaries** (with bank list, Flutterwave account-name resolution, and encrypted account numbers), priority-ordered **Split Rules** (max 1 non-deleted per destination), and expected salary date configuration (absorbing Master Spec `E4` and `E5-S5`).
 
 ## Outcome
 
@@ -66,19 +66,19 @@ Customers configure wallets, resolved beneficiaries, and priority split rules (w
 
 | Story | Chunky Vertical Slice | Requirements Covered | Binding Invariants | OKRs Moved |
 | --- | --- | --- | --- | --- |
-| **S1** | Wallets CRUD + ledger account, Paystack bank list/account resolution & encrypted Beneficiaries CRUD | E03-REQ-01, E03-REQ-02, E03-REQ-03 | INV-1, INV-14 | OKR-3, OKR-4, OKR-5 |
+| **S1** | Wallets CRUD + ledger account, Flutterwave bank list/account resolution & encrypted Beneficiaries CRUD | E03-REQ-01, E03-REQ-02, E03-REQ-03 | INV-1, INV-14 | OKR-3, OKR-4, OKR-5 |
 | **S2** | Priority Split Rules CRUD/lifecycle, DB 1-rule-per-destination constraint & expected salary date | E03-REQ-04, E03-REQ-05, E03-REQ-06 | INV-1, INV-8, INV-9 | OKR-3, OKR-4, OKR-5 |
 
 ## Done when
 
 - Creating a wallet creates its zero-balance `wallet` ledger account, and deleting a non-zero wallet is rejected (`INV-1`, `OKR-3`).
-- `GET /banks` and `POST /beneficiaries/resolve` work against Paystack test mode, and beneficiary account numbers are encrypted at rest and masked in responses (`INV-14`, `OKR-4`).
+- `GET /banks` and `POST /beneficiaries/resolve` work against Flutterwave test mode, and beneficiary account numbers are encrypted at rest and masked in responses (`INV-14`, `OKR-4`).
 - DB unique constraint blocks a second non-deleted rule on the same destination, and unverified users cannot activate rules (`INV-8`, `INV-9`, `OKR-4`).
 
 ## Boundaries
 
 - Non-goal: Wallet target progress UI/metrics (`E4-S2`, P2) and Wallet-to-salary movement endpoint (owned by `E04`).
-- Touch point: `PaymentProvider` (Paystack test mode) — bank list and account resolution; owner: `epic-salary-collection-ledger`.
+- Touch point: `PaymentProvider` (Flutterwave test mode) — bank list and account resolution; owner: `epic-salary-collection-ledger`.
 
 ## References
 

@@ -16,6 +16,8 @@ sources:
 
 # E02: Salary Collection & Ledger Core — Epic Technical Design
 
+> Provider update. Flutterwave v3 replaces the Paystack transport described in the original design below. Use a permanent NGN virtual account, the approved BVN or NIN, a stable `tx_ref`, and `verif-hash` plus server-side verification before posting money. The original design remains as implementation history. The [frontend handoff](../../../../epic-frontend-backend-integration/tickets/story-connect-salary-account.md#flutterwave-sandbox-verification) records the current setup and acceptance flow.
+
 ## Table of Contents
 
 - [Context and inherited spine](#context-and-inherited-spine)

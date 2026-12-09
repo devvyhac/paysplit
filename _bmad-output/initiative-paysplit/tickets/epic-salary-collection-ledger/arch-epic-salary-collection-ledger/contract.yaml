@@ -1,14 +1,14 @@
 # Canonical seam contracts for E02: Salary Collection & Ledger Core
 epic: epic-salary-collection-ledger
-version: "1.0.0"
+version: "1.1.0"
 
 ports:
   PaymentProvider:
     path: src/paysplit/adapters/payment/port.py
-    adapter: src/paysplit/adapters/payment/paystack.py
+    adapter: src/paysplit/adapters/payment/flutterwave.py
     methods:
       - name: create_virtual_account
-        args: [user_id, email, first_name, last_name, phone]
+        args: [user_id, email, first_name, last_name, phone, account_reference, identity]
         returns: VirtualAccountResult
       - name: verify_webhook_signature
         args: [raw_body, signature]
@@ -29,6 +29,7 @@ http_endpoints:
       201: SalaryAccountResponse
       200: SalaryAccountResponse
       403: ErrorEnvelope # KYC_REQUIRED | ACCOUNT_INACTIVE
+      409: ErrorEnvelope # PROVISIONING_IN_PROGRESS | PROVISIONING_OUTCOME_UNKNOWN
       502: ErrorEnvelope # PAYMENT_PROVIDER_ERROR (account remains failed/retryable)
   - method: GET
     path: /salary-account
@@ -38,11 +39,13 @@ http_endpoints:
       404: ErrorEnvelope # COLLECTION_ACCOUNT_NOT_FOUND
   - method: POST
     path: /webhooks/payments
-    auth: [public_route, hmac_sha512_raw_body]
+    auth: [public_route, flutterwave_verif_hash]
+    confirmation: flutterwave_transaction_verification
     responses:
       200: "{status: ok, duplicate: bool, outcome: credited|unmatched|ignored}"
       401: ErrorEnvelope # INVALID_WEBHOOK_SIGNATURE
-      400: ErrorEnvelope # INVALID_WEBHOOK_PAYLOAD
+      400: ErrorEnvelope # INVALID_WEBHOOK_PAYLOAD | TRANSACTION_VERIFICATION_FAILED
+      503: ErrorEnvelope # provider verification unavailable
 
 outbox_jobs:
   execute_split:

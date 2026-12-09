@@ -15,7 +15,7 @@ risk: high
 
 ## Description
 
-Eligible users can request their Paystack-backed salary collection account and retrieve its employer payment details.
+Eligible users can request their Flutterwave-backed salary collection account and retrieve its employer payment details.
 
 ## Requirements
 
@@ -50,6 +50,7 @@ The navbar account menu, dashboard salary balance card, profile settings and unf
 | GET 200 with `pending` or POST 409 `PROVISIONING_IN_PROGRESS` | Display the pending state and offer a status refresh. |
 | Bodyless POST 201 or 200 | Display the complete active details from FastAPI. HTTP 200 returns the existing account. Submission is disabled while the request is in flight. |
 | POST 403 `KYC_REQUIRED` or `EMAIL_NOT_VERIFIED` | Explain the applicable verification requirement. The KYC action links to `/kyc`. |
+| POST 409 `PROVISIONING_OUTCOME_UNKNOWN` or GET 200 with pending review | Explain how to contact support and allow a status refresh. |
 | POST 502 or GET 200 with `failed` | Show a retryable setup failure. |
 
 Provisioning requires a verified email and approved KYC. The shared client handles a 401 through session refresh. FastAPI scopes both operations to the bearer identity. The browser shows employer details only when the active response contains all three fields.
@@ -62,17 +63,19 @@ Provisioning requires a verified email and approved KYC. The shared client handl
 - A second Chromium check entered through the navbar and held a real GET response while closing the modal. The old response could not populate the reopened modal. A test response missing the bank name kept all transfer details hidden, and reloading restored the complete API response.
 - The frontend production build passed. The targeted salary collection integration and Paystack adapter suites passed all 15 tests with `DATABASE_URL` and `TEST_DATABASE_URL` explicitly set to the disposable loopback instance.
 
-### Provider verification remaining
+### Flutterwave sandbox verification
 
-The follow-up traced the authenticated browser POST through `POST /api/v1/salary-account` and the collection-account service. The service checks eligibility, reserves a pending row, and calls the backend Paystack adapter outside the database transaction. The adapter sends `POST /customer` with the profile name, email and saved phone, then sends `POST /dedicated_account` with the returned customer code and preferred bank. Once active, the existing account returns HTTP 200 without another provider assignment.
+1. Obtain a Nigerian Flutterwave v3 test secret key and set `FLUTTERWAVE_SECRET_KEY` in the ignored backend `.env`. Leave `FLUTTERWAVE_VIRTUAL_ACCOUNT_BANK_CODE` blank to use the provider default. See the [environment example](../../../.env.example).
+2. Set `DATABASE_URL`, `TEST_DATABASE_URL` and `DIRECT_DATABASE_URL` explicitly to disposable local PostgreSQL. Apply Alembic migrations before starting FastAPI. The provider migration preserves historical rows and halts if an existing account has active or pending provisioning with the previous provider or has stored bank details. Reconcile those accounts and incoming payments before cutover.
+3. Register a fresh sandbox user, verify email, save country Nigeria and a phone number, and complete KYC using Flutterwave-compatible sandbox identity data. Salary Account Setup discloses that clicking setup sends the approved BVN or NIN and contact details to Flutterwave. The backend sends that data to `POST /v3/virtual-account-numbers` for a permanent NGN account.
+4. Confirm the first browser POST returns 201 and active bank details. Reload and confirm GET returns the same account ID and details. Repeat POST and confirm HTTP 200 with the same account, one stored row and one upstream assignment. If Flutterwave may have accepted the request but its response could not be confirmed, PaySplit keeps the row pending to avoid assigning a second account. Reconcile the original `tx_ref` before retrying.
+5. For provider pay-ins, configure a publicly reachable HTTPS webhook ending in `/api/v1/webhooks/payments` and set the same random hash in Flutterwave and `FLUTTERWAVE_WEBHOOK_SECRET`. FastAPI checks `verif-hash`, verifies the transaction with Flutterwave, matches the original `tx_ref`, and credits the verified amount in kobo once per transaction ID.
 
-**Live sandbox blocked by merchant DVA access.** With the test key configured and `test-bank` selected, the browser attempt reached Paystack. `POST /customer` returned HTTP 200 and `POST /dedicated_account` returned HTTP 403. PaySplit translated the provider rejection to HTTP 502. The PaySplit request ID was `389ff6bd-bcc6-4033-bdae-d7d6682a7c37`. Read-only checks with the same test integration returned HTTP 403 on both `GET /dedicated_account/available_providers` and `GET /dedicated_account`, with code `feature_unavailable` and message “Dedicated NUBAN is not available for your business”. Paystack must enable DVA access for this merchant before a live assignment can be verified.
+Local Chromium against FastAPI and disposable PostgreSQL passed setup, repeat POST, reload and error handling with a payment fixture. Adapter contract tests used the Flutterwave response shape, and FastAPI integration tests verified two distinct payments to the same virtual account and replayed one transaction without a second credit. Live provisioning remains blocked until a Flutterwave v3 merchant test key and a compatible test identity are available. [Static NGN virtual accounts](https://developer.flutterwave.com/docs/virtual-accounts/ngn) · [Flutterwave webhook contract](https://developer.flutterwave.com/docs/webhooks)
 
-1. In the Paystack Dashboard, check that Compliance and go-live are complete for the registered Nigerian merchant. Ask Paystack Support to confirm eligibility and enable Dedicated Virtual Accounts (Dedicated NUBAN) for the integration in Test Mode. Include the sanitized `feature_unavailable` response. Once enabled, use that merchant for the browser acceptance check. In test mode, obtain the test secret key under **Settings → API Keys & Webhooks**. Supply it to the backend process from a local secret store or an ignored root `.env` with restricted permissions. The root [environment example](../../../.env.example) lists the backend settings. Keep the sandbox bank at `test-bank`. If Paystack reports that the merchant cannot use DVAs, complete go-live if pending and confirm DVA access for that integration with Paystack support. If Paystack requires Nigerian customer validation for the merchant category, validate the consenting test customer's identity in Paystack before retrying. [DVA requirements](https://paystack.com/docs/payments/dedicated-virtual-accounts/)
-2. Start FastAPI against disposable local PostgreSQL. Set `DATABASE_URL`, `TEST_DATABASE_URL` and `DIRECT_DATABASE_URL` explicitly to that instance. Register a fresh sandbox user, verify the email, save Nigeria and the consenting test user's Nigerian phone number in Profile & Settings, and complete sandbox KYC until approved. Confirm `GET /api/v1/salary-account` returns 404 before setup. For local database seeding, the fixture shape is in [the salary collection integration tests](../../../tests/integration/test_salary_collection.py).
-3. Sign in through the browser and open Salary Account Setup. Confirm the first POST returns 201 and an active account. Reload and confirm GET returns the same account ID and bank details. Repeat the authenticated POST and confirm 200 with the same account, one stored row and no additional provider assignment. If provisioning fails, use a local backend debugger or instrumentation to identify customer creation versus DVA assignment. Record the provider HTTP status and a sanitized error message without recording the token, request body, phone number or account number.
+### Previous provider verification
 
-The follow-up reran both Chromium fixture checks and the 15-test salary collection and Paystack adapter suite on disposable loopback PostgreSQL. Chromium confirmed HTTP 201, matching details after reload and HTTP 200 with one stored account and one adapter call on repeat.
+The previous Paystack test integration accepted customer creation and returned HTTP 403 on the DVA request. Paystack's read-only DVA checks returned `feature_unavailable`. This prompted the provider switch.
 
 [Story 4](story-verify-ledger-backed-balance.md) tracks the separate browser balance acceptance check after backend story 5.1 supplies the balance read API.
 

@@ -1,7 +1,7 @@
 ---
 id: 1
 type: story
-title: "Wallets CRUD with ledger account & Beneficiaries CRUD with Paystack resolution"
+title: "Wallets CRUD with ledger account & Beneficiaries CRUD with Flutterwave resolution"
 parent: epic-wallets-beneficiaries-rules
 covers: [E03-REQ-01, E03-REQ-02, E03-REQ-03]
 okrs: [OKR-3, OKR-4, OKR-5]
@@ -12,11 +12,11 @@ hitl: false
 risk: medium
 ---
 
-# Wallets CRUD with ledger account & Beneficiaries CRUD with Paystack resolution
+# Wallets CRUD with ledger account & Beneficiaries CRUD with Flutterwave resolution
 
 ## Description
 
-Users create, edit, and archive purpose-based Wallets backed by zero-balance ledger accounts, and resolve/save external Beneficiaries via Paystack with encrypted, masked account numbers.
+Users create, edit, and archive purpose-based Wallets backed by zero-balance ledger accounts, and resolve/save external Beneficiaries via Flutterwave with encrypted, masked account numbers.
 
 ## Requirements
 
@@ -69,7 +69,7 @@ Users create, edit, and archive purpose-based Wallets backed by zero-balance led
 
 - Keep wallets and beneficiaries in separate FastAPI modules. Use the existing authenticated-user dependency, owner-scoped queries, and shared error envelope.
 - Create the wallet and its zero-balance ledger account in one database transaction using the existing ledger service. Read the balance in integer kobo. Serialize removal eligibility with ledger posting so a wallet with funds or pending activity stays available.
-- Extend the existing PaymentProvider port and Paystack adapter for bank listing and account resolution. Verify changed bank details on the server before saving. Encrypt stored account numbers and return masked values. Keep provider credentials and raw account numbers out of logs.
+- Extend the existing PaymentProvider port and Flutterwave adapter for bank listing and account resolution. Verify changed bank details on the server before saving. Encrypt stored account numbers and return masked values. Keep provider credentials and raw account numbers out of logs.
 - Preserve destination IDs and history on removal. Rule lifecycle and movement of funds belong to later stories. The current ledger records posted entries. Use an explicit persisted pending operation for the removal guard. The implementation plan must identify its source before wiring the guard and document how later wallet operations register pending work.
 
 ## Frontend handoff

@@ -35,7 +35,7 @@ This Architecture Spine governs the PaySplit Backend API & Core Engine initiativ
 - **OKR-1 — Ledger zero-sum & reconciliation:** Passable: 100% balanced (`SUM(entries) == 0`) with 0 negative balances; Good: 100% balanced + automated reconciliation job detects 0 mismatches.
 - **OKR-2 — Zero duplicate splits/payouts:** Passable: 0 duplicates on sequential retries; Good: 0 duplicates under concurrent webhook/retry replay tests.
 - **OKR-3 — Real sandbox E2E coverage:** Passable: 100% of P0 flows live on free-tier URL; Good: 100% of P0 + P1 flows live with demo & OpenAPI.
-- **OKR-4 — Backend security & KYC gating:** Passable: 0 unauthenticated/unauthorized leaks and KYC gates all disbursements; Good: encrypted PII at rest, masked responses, raw-body webhook signatures, audit logs.
+- **OKR-4 — Backend security & KYC gating:** Passable: 0 unauthenticated/unauthorized leaks and KYC gates all disbursements; Good: encrypted PII at rest, masked responses, provider webhook authentication, audit logs.
 - **OKR-5 — API usability & documentation:** Passable: live OpenAPI spec + README + tool-choice writeup; Good: curated OpenAPI with error schemas/examples + Postman/curl collection.
 
 **Inherited Invariants ([Invariants](../prd-paysplit/prd-paysplit.md#invariants)):**
@@ -69,7 +69,7 @@ flowchart TD
     Service --> Core["Pure Python Core (money, split_engine, ledger_rules, transfer_state)"]
     Service --> Data["Data Access (SQLAlchemy 2.0 Models / PostgreSQL)"]
     Service --> Ports["Provider Ports (VerificationProvider, PaymentProvider, EmailProvider)"]
-    Ports --> Adapters["Sandbox Adapters (Didit, Paystack, Resend)"]
+    Ports --> Adapters["Sandbox Adapters (Didit, Flutterwave, Resend)"]
 ```
 
 ## Invariants and decisions
@@ -107,7 +107,7 @@ flowchart TD
 ### AD-6 — Centralized backend KYC gate and encrypted PII
 - **Binds:** all
 - **Prevents:** Client-side bypass of KYC/tier limits and plaintext exposure of `BVN`, `NIN`, or bank account numbers (`OKR-4`, `INV-8`, `INV-14`).
-- **Rule:** Every money-moving service calls `assert_can_disburse(user, amount, kind)` (verifying KYC `approved`, active account, and `transaction_limits`); `BVN`, `NIN`, and account numbers are encrypted at rest with `cryptography` (Fernet/AES-GCM), masked to last-4 in API responses, and scrubbed from logs; webhooks verify HMAC signatures on raw request bytes before JSON parsing.
+- **Rule:** Every money-moving service calls `assert_can_disburse(user, amount, kind)` (verifying KYC `approved`, active account, and `transaction_limits`); `BVN`, `NIN`, and account numbers are encrypted at rest with `cryptography` (Fernet/AES-GCM), masked to last-4 in API responses, and scrubbed from logs; webhooks authenticate the provider before processing. Flutterwave v3 uses `verif-hash` and independent server-side verification of successful payments. Didit uses raw-body HMAC.
 - **Why:** Meets `OKR-4` security and compliance criteria across all epics. [ADOPTED]
 
 ### AD-7 — In-memory per-instance rate limiting for v1
@@ -148,7 +148,7 @@ flowchart TD
 | psycopg | 3.3.9 | PostgreSQL driver (`psycopg[binary]`) |
 | Alembic | 1.20.1 | Schema migrations |
 | uv | 0.13.13 | Package and environment management |
-| httpx | 0.29.0 | Provider HTTP client (Paystack, Didit) |
+| httpx | 0.29.0 | Provider HTTP client (Flutterwave, Didit) |
 | argon2-cffi | 25.1.0 | Password hashing |
 | PyJWT | 2.15.1 | Short-lived access JWTs |
 | cryptography | 51.0.1 | Field-level PII encryption (`BVN`, `NIN`, account numbers) |
@@ -157,12 +157,12 @@ flowchart TD
 | ruff | 0.16.0 | Linting and formatting |
 | mypy | 2.4.0 | Static type checking (strict on `core/`) |
 
-**External Providers & Hosting (Free Tier):** Paystack (test mode) for virtual collection accounts & transfers; Didit (sandbox) for Nigeria BVN/NIN + liveness; Resend (free tier) for transactional email; Render (free Web Service) + Neon (free managed PostgreSQL, 1 GB storage / 100 CU-h/month); Sentry (free tier) for error tracking.
+**External Providers & Hosting (Free Tier):** Flutterwave (test mode) for virtual collection accounts & transfers; Didit (sandbox) for Nigeria BVN/NIN + liveness; Resend (free tier) for transactional email; Render (free Web Service) + Neon (free managed PostgreSQL, 1 GB storage / 100 CU-h/month); Sentry (free tier) for error tracking.
 
 ## Structural seed and operations
 
 - **Deployment & Environments:** Local dev (`docker compose` Postgres + `uv run`), CI (GitHub Actions with Postgres service container running `ruff`, `mypy`, `pytest`), Production/Demo (Render Web Service + Neon PostgreSQL).
-- **Operational Envelope:** Neon free tier (1 GB storage, 100 CU-hours/month, 5-min scale-to-zero) requires `-pooler` connection strings at runtime, direct URL for Alembic, and adaptive worker polling backoff (`AD-8`). Render free Web Service spins down after 15 min inactivity (documented cold-start behavior in `README.md`). Cost bound: \$0/month across all free-tier services and sandboxes (Render, Neon, Resend, Sentry, Paystack test mode, Didit sandbox).
+- **Operational Envelope:** Neon free tier (1 GB storage, 100 CU-hours/month, 5-min scale-to-zero) requires `-pooler` connection strings at runtime, direct URL for Alembic, and adaptive worker polling backoff (`AD-8`). Render free Web Service spins down after 15 min inactivity (documented cold-start behavior in `README.md`). Cost bound: \$0/month across all free-tier services and sandboxes (Render, Neon, Resend, Sentry, Flutterwave test mode, Didit sandbox).
 - **Pre-ship Verification Gates:** (1) `pytest` suite against real PostgreSQL proving `OKR-1`/`OKR-2` (zero-sum, concurrent debits, concurrent webhook replay); (2) route-enumeration auth test proving `OKR-4` (no unprotected non-public routes, customer tokens rejected on `/admin/*`); (3) `ruff` + `mypy` clean on `core/`; (4) live E2E sandbox smoke test (`OKR-3`).
 
 ```text
@@ -171,7 +171,7 @@ paysplit/
 ├── src/paysplit/
 │   ├── core/                 # Pure Python: money, split_engine, ledger_rules, transfer_state
 │   ├── common/               # Config, errors, pagination, security/crypto, logging, rate_limit
-│   ├── adapters/             # VerificationProvider (Didit), PaymentProvider (Paystack), EmailProvider (Resend)
+│   ├── adapters/             # VerificationProvider (Didit), PaymentProvider (Flutterwave), EmailProvider (Resend)
 │   ├── modules/              # auth, users, kyc, collection_accounts, wallets, beneficiaries,
 │   │                         # rules, ledger, salary, splits, transfers, webhooks, notifications,
 │   │                         # statements, audit, admin, scheduler
@@ -229,7 +229,7 @@ erDiagram
 | --- | --- | --- |
 | Exact SQLAlchemy table columns, indexes, and Alembic migration scripts | E01–E06 (`arch-epic`) | At each epic's technical design / build |
 | Exact Pydantic request/response schemas and OpenAPI examples | E01–E06 (`arch-epic`) | At each epic's technical design / build |
-| Exact Didit BVN/NIN database-validation / liveness flow and Paystack `simulate_pay_in()` mechanism (`OQ-1`, `OQ-3`) | E01, E02 | Switched from Dojah (24h review window) to Didit (immediate sandbox) on 2026-12-08 |
-| Wallet-to-salary internal movement endpoint (`OQ-2`, P1) | E03 / E04 | After verifying Paystack virtual account operating rules |
+| Exact Didit BVN/NIN database-validation / liveness flow and Flutterwave `simulate_pay_in()` mechanism (`OQ-1`, `OQ-3`) | E01, E02 | Switched from Dojah (24h review window) to Didit (immediate sandbox) on 2026-12-08 |
+| Wallet-to-salary internal movement endpoint (`OQ-2`, P1) | E03 / E04 | After verifying Flutterwave virtual account operating rules |
 | Exact `transaction_limits` kobo caps per tier (`OQ-4`) | E01 / E04 | Before seeding `transaction_limits` |
 | P2 stretch items: PDF statements/receipts (`OQ-5`), TOTP MFA, international KYC adapter, wallet target progress | E01, E03, E05 | Only if P0 + P1 complete with time remaining |

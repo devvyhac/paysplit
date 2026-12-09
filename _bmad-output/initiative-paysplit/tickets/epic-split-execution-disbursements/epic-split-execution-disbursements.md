@@ -53,7 +53,7 @@ A confirmed salary splits at most once in priority order without exceeding avail
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | OKR-1 | Ledger zero-sum & balance reconciliation accuracy | Greenfield | 100% balanced (`SUM(entries) == 0`), 0 negative balances | 100% balanced + reconciliation detects 0 mismatches | Property-based & concurrent stress tests pass | Property & reconciliation tests | S1, S2, S3 |
 | OKR-2 | Duplicate salary splits or payouts on webhook/retry replay | Greenfield | 0 duplicates on sequential retries | 0 duplicates under concurrent replay | 0 duplicates + `verify_transfer()` recovery | 10x trigger & timeout tests | S1, S2, S3 |
-| OKR-3 | P0 + P1 backend capabilities live against real sandboxes | Greenfield | 100% of P0 flows live | 100% of P0 + P1 flows live | P0 + P1 + P2 stretch live | Live Paystack transfer tests | S1, S2, S3 |
+| OKR-3 | P0 + P1 backend capabilities live against real sandboxes | Greenfield | 100% of P0 flows live | 100% of P0 + P1 flows live | P0 + P1 + P2 stretch live | Live Flutterwave transfer tests | S1, S2, S3 |
 | OKR-4 | Backend security & KYC gating enforcement | Greenfield | `assert_can_disburse` gates splits & transfers | Audit logs on splits & transfers | `mypy` core clean | Auth & gating tests | S1, S2 |
 
 ## Invariants
@@ -101,7 +101,7 @@ A confirmed salary splits at most once in priority order without exceeding avail
 
 - Non-goal: Provider transfer fees (`E7-S9`, P2) and upcoming salary/split reminders (`E11-S5`, P2) unless P0+P1 finish early.
 - Non-goal: Customer-facing read models and notifications (owned by `E05`) and admin HTTP endpoints (owned by `E06`).
-- Touch point: `PaymentProvider` (Paystack test mode) — transfers and `verify_transfer()`; owner: `epic-salary-collection-ledger`.
+- Touch point: `PaymentProvider` (Flutterwave test mode) — transfers and `verify_transfer()`; owner: `epic-salary-collection-ledger`.
 
 ## References
 
@@ -112,4 +112,4 @@ A confirmed salary splits at most once in priority order without exceeding avail
 
 ## Notes
 
-- Open question: Confirm Paystack test mode support for Wallet-to-salary internal movement (`OQ-2`, P1).
+- Open question: Confirm Flutterwave test mode support for Wallet-to-salary internal movement (`OQ-2`, P1).

@@ -32,7 +32,7 @@ sources:
 This technical design governs [E03: Wallets, Beneficiaries & Split Rules](../epic-wallets-beneficiaries-rules.md), delivering capability `CAP-3` against [PaySplit — Architecture Spine](../../../arch-spine-paysplit/arch-spine-paysplit.md).
 
 - **Driving requirements:** `E03-REQ-01` (Wallets CRUD & protection), `E03-REQ-02` (Bank list & account resolution), `E03-REQ-03` (Beneficiaries CRUD & PII masking), `E03-REQ-04` (Split rules CRUD & uniqueness), `E03-REQ-05` (Rule lifecycle & KYC gate), `E03-REQ-06` (Expected salary date).
-- **Target OKRs:** `OKR-3` (Live Paystack bank list & account resolution), `OKR-4` (Unverified users blocked from rule activation; encrypted beneficiary account numbers, masked DTOs, audit logs, zero IDOR), `OKR-5` (OpenAPI schemas, error codes, save-and-create-rule flow metadata).
+- **Target OKRs:** `OKR-3` (Live Flutterwave bank list & account resolution), `OKR-4` (Unverified users blocked from rule activation; encrypted beneficiary account numbers, masked DTOs, audit logs, zero IDOR), `OKR-5` (OpenAPI schemas, error codes, save-and-create-rule flow metadata).
 - **Binding invariants:** Integer money in kobo (`INV-1`), Backend KYC gating (`INV-8`), Single non-deleted rule per destination (`INV-9`), Secrets and PII protection (`INV-14`).
 - **Inherited spine decisions (read-only):** Pure-Python core behind provider ports (`AD-1`), Sync SQLAlchemy 2.0 with lock-free external I/O (`AD-2`), Row-locked double-entry ledger with atomic cache (`AD-3`), DB-enforced idempotency and transactional outbox (`AD-4`), Centralized backend KYC gate and encrypted PII (`AD-6`).
 
@@ -40,7 +40,7 @@ This technical design governs [E03: Wallets, Beneficiaries & Split Rules](../epi
 
 | Area | Live Module / File | Existing Capability & Seam |
 | --- | --- | --- |
-| Payment port & Paystack | [port.py](../../../../../../src/paysplit/adapters/payment/port.py), [paystack.py](../../../../../../src/paysplit/adapters/payment/paystack.py) | `PaymentProvider` protocol and `PaystackPaymentAdapter` (`_request` with timeout/4xx/5xx mapping); needs `list_banks` and `resolve_account`. |
+| Payment port & Flutterwave | [port.py](../../../../../../src/paysplit/adapters/payment/port.py), [flutterwave.py](../../../../../../src/paysplit/adapters/payment/flutterwave.py) | `PaymentProvider` protocol and `FlutterwavePaymentAdapter` (`_request` with timeout/4xx/5xx mapping); needs `list_banks` and `resolve_account`. |
 | Ledger service | [service.py](../../../../../../src/paysplit/modules/ledger/service.py) | `create_user_ledger_account(session, user_id, AccountType.WALLET, "NGN")` and `get_account_balance(session, account_id)`. |
 | KYC gate | [service.py](../../../../../../src/paysplit/modules/kyc/service.py) | `assert_kyc_approved(session, user, action=...)` enforces `user.status == "active"` and `KycStatus.APPROVED` without synthetic kobo amounts (`AD-9`). |
 | PII & masking | [security.py](../../../../../../src/paysplit/common/security.py) | `encrypt_pii()`, `decrypt_pii()`, `mask_identifier(value, visible_digits=4)`. |
@@ -54,7 +54,7 @@ Machine-readable contracts for `E03`, `E04`, and `frontend/` are recorded in [co
 ### `PaymentProvider` port additions (`src/paysplit/adapters/payment/port.py`)
 
 - `list_banks(country: str = "nigeria") -> list[BankInfo]`: Returns active supported banks (`name`, `code`, `slug`, `currency`, `active`). Cached in-memory with a 15-minute TTL at the adapter/service boundary; raises `PaymentProviderError` (`502`/`503`, `retryable=True`) on outage.
-- `resolve_account(account_number: str, bank_code: str) -> ResolvedAccountResult`: Calls Paystack `GET /bank/resolve` outside any DB transaction (`AD-2`). Returns `account_number`, `account_name`, `bank_code`. Maps Paystack `400`/`404`/`422` to `400 INVALID_BANK_ACCOUNT` (`retryable=False`) and transport/`5xx` to `502 PAYMENT_PROVIDER_ERROR` (`retryable=True`).
+- `resolve_account(account_number: str, bank_code: str) -> ResolvedAccountResult`: Calls Flutterwave `POST /v3/accounts/resolve` outside any DB transaction (`AD-2`). Returns `account_number`, `account_name`, `bank_code`. Maps Flutterwave `400`/`404`/`422` to `400 INVALID_BANK_ACCOUNT` (`retryable=False`) and transport/`5xx` to `502 PAYMENT_PROVIDER_ERROR` (`retryable=True`).
 
 ### HTTP endpoints (mounted under `/api/v1`)
 
@@ -68,7 +68,7 @@ Machine-readable contracts for `E03`, `E04`, and `frontend/` are recorded in [co
 | `POST /beneficiaries/resolve` | `current_user` | `bank_code`, `account_number` | `200` `ResolvedAccountResponse`; `400 INVALID_BANK_ACCOUNT` or `502 PAYMENT_PROVIDER_ERROR` |
 | `POST /beneficiaries` | `require_verified_email` | `name`, `category`, `bank_code`, `bank_name`, `account_number`, `narration?` | `201` `BeneficiaryResponse` (server-verified `account_name`, encrypted storage, masked `account_number_masked`, `existing_rule: null`) |
 | `GET /beneficiaries`, `GET /beneficiaries/{id}` | `current_user` (owner-scoped) | Excludes `removed_at IS NOT NULL` | `200` masked `BeneficiaryResponse` with `existing_rule`; `404 BENEFICIARY_NOT_FOUND` |
-| `PATCH /beneficiaries/{id}`, `DELETE /beneficiaries/{id}` | `require_verified_email` (owner-scoped) | `PATCH` re-resolves via Paystack if `bank_code` or `account_number` changes | `200` masked `BeneficiaryResponse` (with `removed_at` set on delete) |
+| `PATCH /beneficiaries/{id}`, `DELETE /beneficiaries/{id}` | `require_verified_email` (owner-scoped) | `PATCH` re-resolves via Flutterwave if `bank_code` or `account_number` changes | `200` masked `BeneficiaryResponse` (with `removed_at` set on delete) |
 | `POST /rules`, `GET /rules`, `GET/PATCH/DELETE /rules/{id}` | `current_user` / `require_verified_email` | `destination_type`, `wallet_id?`, `beneficiary_id?`, `method`, `value`, `priority` (`1..10`) | `201`/`200` `SplitRuleResponse`; `409 RULE_ALREADY_EXISTS_FOR_DESTINATION` (includes `existing_rule_id`) |
 | `POST /rules/{id}/activate`, `pause`, `resume` | `require_verified_email` + `assert_kyc_approved` on `activate`/`resume` | Empty body | `200` `SplitRuleResponse`; `403 KYC_REQUIRED` if unverified; `409 INVALID_RULE_TRANSITION` |
 | `PUT /me/expected-salary-day` | `require_verified_email` | `expected_salary_day` (`1..31`) | `200` `{expected_salary_day, next_expected_salary_date}` (month-end fallback) |
@@ -110,8 +110,8 @@ erDiagram
 | `bank_code`, `bank_name` | `VARCHAR(32)`, `VARCHAR(128)` `NOT NULL` | Resolved bank details |
 | `account_number_encrypted` | `TEXT NOT NULL` | Fernet-encrypted NUBAN (`INV-14`) |
 | `account_last4` | `VARCHAR(4) NOT NULL` | Masked display suffix |
-| `account_name`, `narration` | `VARCHAR(255) NOT NULL`, `VARCHAR(255) NULL` | Paystack-verified account name & narration |
-| `provider_recipient_reference` | `VARCHAR(128) NULL` | Optional Paystack transfer recipient code (`E04`) |
+| `account_name`, `narration` | `VARCHAR(255) NOT NULL`, `VARCHAR(255) NULL` | Flutterwave-verified account name & narration |
+| `provider_recipient_reference` | `VARCHAR(128) NULL` | Optional Flutterwave transfer recipient code (`E04`) |
 | `removed_at` | `TIMESTAMPTZ NULL` | Soft-removal timestamp preserving history |
 | `created_at`, `updated_at` | `TIMESTAMPTZ NOT NULL` | `TimestampMixin` |
 
@@ -148,7 +148,7 @@ Partial unique indexes enforce `INV-9`:
 sequenceDiagram
     participant C as Client
     participant API as Beneficiaries Router/Service
-    participant P as PaystackPaymentAdapter
+    participant P as FlutterwavePaymentAdapter
     participant DB as PostgreSQL
 
     C->>API: POST /beneficiaries (bank_code, account_number)
@@ -195,8 +195,8 @@ stateDiagram-v2
 
 ### AD-13 — In-memory TTL bank list cache & `existing_rule` response metadata
 - **Binds:** E03
-- **Prevents:** Paystack rate-limiting on repeated `GET /banks` calls and extra round-trips for the frontend save-and-create-rule flow (`OKR-5`).
-- **Rule:** `PaystackPaymentAdapter.list_banks()` (or a thin adapter-level cache) caches the bank list in-memory with a 15-minute TTL (bypassed or resettable in tests), and `WalletResponse` / `BeneficiaryResponse` include `existing_rule: {id, status} | null` for non-deleted rules.
+- **Prevents:** Flutterwave rate-limiting on repeated `GET /banks` calls and extra round-trips for the frontend save-and-create-rule flow (`OKR-5`).
+- **Rule:** `FlutterwavePaymentAdapter.list_banks()` (or a thin adapter-level cache) caches the bank list in-memory with a 15-minute TTL (bypassed or resettable in tests), and `WalletResponse` / `BeneficiaryResponse` include `existing_rule: {id, status} | null` for non-deleted rules.
 - **Why:** Satisfies `OKR-3` live sandbox bank lookup and `OKR-5` client integration usability with minimal complexity.
 
 ## Spine impact and deferred
