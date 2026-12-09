@@ -15,6 +15,7 @@ from urllib.parse import quote
 import httpx
 
 from paysplit.adapters.payment.port import (
+    MOCK_TRANSFER_ID_PREFIX,
     BankInfo,
     PayInWebhookEvent,
     PaymentProviderError,
@@ -736,4 +737,25 @@ class PaystackPaymentAdapter:
             account_number=str(data.get("account_number") or clean_account).strip(),
             account_name=account_name,
             bank_code=clean_bank,
+        )
+
+
+class MockTransferPaystackAdapter(PaystackPaymentAdapter):
+    """Test-mode payouts that succeed without calling Paystack; everything else stays real.
+
+    Selected by PAYSTACK_MOCK_TRANSFERS. The provider name stays "paystack" because the worker
+    rejects transfers reserved for another provider.
+    """
+
+    def transfer(
+        self, *, reference: str, amount_kobo: int, currency: str, routing: dict[str, str]
+    ) -> TransferResult:
+        return self._mocked(reference)
+
+    def verify_transfer(self, *, reference: str) -> TransferResult:
+        return self._mocked(reference)
+
+    def _mocked(self, reference: str) -> TransferResult:
+        return TransferResult(
+            reference, "success", f"{MOCK_TRANSFER_ID_PREFIX}{reference}", "mocked"
         )

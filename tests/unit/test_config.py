@@ -92,3 +92,40 @@ def test_verified_funds_requires_provider_payment_mode() -> None:
             BREVO_API_KEY="xkeysib-test-123456",
             PII_ENCRYPTION_KEY=_VALID_FERNET,
         )
+
+
+def _mock_settings(**overrides: str) -> Settings:
+    values = {
+        "APP_ENV": "development",
+        "PAYSTACK_SECRET_KEY": "sk_test_x",
+        "PAYSTACK_MOCK_TRANSFERS": "true",
+    } | overrides
+    return Settings(
+        _env_file=None,
+        DATABASE_URL="postgresql+psycopg://u:p@localhost:5432/db",
+        JWT_SECRET="a-very-secure-jwt-secret-key-012345",
+        BREVO_API_KEY="xkeysib-test-123456",
+        PII_ENCRYPTION_KEY=_VALID_FERNET,
+        PAYMENT_PROVIDER="paystack",
+        PAYOUT_FUNDING_MODE="verified_funds",
+        **values,
+    )
+
+
+def test_mock_transfers_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PAYSTACK_MOCK_TRANSFERS", raising=False)
+    assert Settings.model_fields["PAYSTACK_MOCK_TRANSFERS"].default is False
+    assert _mock_settings().PAYSTACK_MOCK_TRANSFERS is True
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"PAYSTACK_SECRET_KEY": "sk_live_x"},
+        {"PAYSTACK_SECRET_KEY": ""},
+        {"APP_ENV": "production"},
+    ],
+)
+def test_mock_transfers_refuses_live_keys_and_production(overrides: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match="PAYSTACK_MOCK_TRANSFERS"):
+        _mock_settings(**overrides)

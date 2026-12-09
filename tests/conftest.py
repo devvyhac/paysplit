@@ -96,6 +96,7 @@ def make_test_settings(**overrides: Any) -> Settings:
         # Never inherit provider or funding mode from the developer's .env.
         "PAYMENT_PROVIDER": "auto",
         "PAYOUT_FUNDING_MODE": "simulator",
+        "PAYSTACK_MOCK_TRANSFERS": False,
         "DIDIT_API_KEY": "test-didit-api-key",
         "DIDIT_WEBHOOK_SECRET": "test-didit-webhook-secret",
         "BREVO_API_KEY": "xkeysib-test-dummy-key-0001",

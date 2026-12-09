@@ -6,6 +6,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
+# provider_transfer_id prefix of a payout that was faked and never sent.
+MOCK_TRANSFER_ID_PREFIX = "mock_"
+
 
 class PaymentProviderError(Exception):
     """Typed error raised by payment provider adapters."""

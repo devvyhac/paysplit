@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     PAYSTACK_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
     # Blank selects test-bank for sk_test_ keys and wema-bank otherwise.
     PAYSTACK_DVA_PREFERRED_BANK: str = ""
+    # Test mode only: report beneficiary payouts as sent without calling Paystack.
+    PAYSTACK_MOCK_TRANSFERS: bool = False
 
     # Email (Brevo)
     BREVO_API_KEY: str = Field(min_length=1)
@@ -106,6 +108,11 @@ class Settings(BaseSettings):
             raise ValueError("Simulator-funded payouts are unavailable in production")
         if self.PAYOUT_FUNDING_MODE == "verified_funds" and self.PAYMENT_PROVIDER != "paystack":
             raise ValueError("Verified-funds mode requires the Paystack payment provider")
+        if self.PAYSTACK_MOCK_TRANSFERS:
+            if self.APP_ENV == "production":
+                raise ValueError("PAYSTACK_MOCK_TRANSFERS is unavailable in production")
+            if not self.PAYSTACK_SECRET_KEY.startswith("sk_test_"):
+                raise ValueError("PAYSTACK_MOCK_TRANSFERS requires an sk_test_ Paystack key")
         return self
 
     @property

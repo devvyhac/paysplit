@@ -123,6 +123,7 @@ The ones you will touch most:
 | `PAYMENT_PROVIDER` | `auto`, `simulator` or `paystack` |
 | `PAYOUT_FUNDING_MODE` | `simulator` or `verified_funds` (see below) |
 | `PAYSTACK_SECRET_KEY` | Paystack secret key (`sk_test_...` for the sandbox) |
+| `PAYSTACK_MOCK_TRANSFERS` | Test mode only: fake beneficiary payouts (see below) |
 | `RUN_EMBEDDED_WORKER` | Run the background worker inside the API process |
 
 ### Payment provider and funding mode
@@ -138,11 +139,30 @@ The ones you will touch most:
 - `simulator`: pay-ins created through the admin simulator, and beneficiary payouts run through
   the simulated adapter. Use this for local development and demos.
 - `verified_funds`: only pay-ins confirmed by Paystack, and it requires
-  `PAYMENT_PROVIDER=paystack`. Manual splits that send money to beneficiaries are refused in
-  this mode.
+  `PAYMENT_PROVIDER=paystack`. Beneficiary payouts are sent as Paystack transfers from the
+  merchant balance.
 
 The mode is recorded in the database, and the API refuses to start if `.env` disagrees with it.
 Keep a separate database per mode.
+
+### Mock payouts (test mode)
+
+A Paystack test account may be unable to send transfers (for example when transfer OTP cannot be
+turned off). `PAYSTACK_MOCK_TRANSFERS=true` fakes only the send to the beneficiary, in
+`verified_funds` mode:
+
+- Pay-ins stay real: test virtual account, signed webhook and transaction verification.
+- The worker marks each payout `success` without calling Paystack and debits the ledger. The
+  Paystack balance does not change and no money reaches a bank account.
+- Faked payouts have a `provider_transfer_id` starting `mock_`, shown as the provider reference
+  in the transaction detail.
+- Payouts still `pending` or `processing` when it is turned on are also marked `success`. One that
+  Paystack had already accepted keeps its real id.
+
+It is off by default, and startup fails if it is on with a key that is not `sk_test_` or with
+`APP_ENV=production`. Set it wherever the worker runs: in the API's environment with the embedded
+worker, or in the environment of `python -m paysplit.worker`. Payouts that already failed are not
+resent automatically; use `POST /api/v1/splits/{execution_id}/retry-failed`.
 
 ## Running in the sandbox
 

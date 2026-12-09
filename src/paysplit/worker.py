@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import sys
 import threading
 import time
 import uuid
@@ -25,10 +26,16 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
 from paysplit.adapters.email.port import EmailDeliveryError, EmailMessage, EmailProvider
+from paysplit.adapters.payment.port import MOCK_TRANSFER_ID_PREFIX
 from paysplit.common.db import Base, TimestampMixin
 from paysplit.common.logging import get_logger, scrub_string
 
 logger = get_logger(__name__)
+
+# `python -m paysplit.worker` runs this file as __main__. Without the alias, modules that import
+# paysplit.worker would define the jobs table a second time and every split or transfer job fails.
+if __name__ == "__main__":
+    sys.modules["paysplit.worker"] = sys.modules[__name__]
 
 JOB_TYPE_SEND_EMAIL = "send_email"
 JOB_TYPE_KYC_NOTIFICATION = "kyc_notification"
@@ -668,6 +675,12 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
             .with_for_update()
         )
         if locked:
+            provider_transfer_id = getattr(result, "provider_transfer_id", None)
+            # A mocked lookup of a transfer Paystack really accepted keeps the real id.
+            if locked.provider_transfer_id and str(provider_transfer_id).startswith(
+                MOCK_TRANSFER_ID_PREFIX
+            ):
+                provider_transfer_id = None
             session.add(
                 TransferAttempt(
                     transfer_id=locked.id,
@@ -690,9 +703,7 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
                 session,
                 reference=reference,
                 outcome=status,
-                provider_transfer_id=getattr(result, "provider_transfer_id", None)
-                if result
-                else None,
+                provider_transfer_id=provider_transfer_id,
                 source_provider=provider_name,
                 source_environment=provider_env,
                 amount_kobo=amount_kobo,
@@ -802,9 +813,16 @@ def build_transfer_provider(settings: Any) -> Any:
         from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
 
         return SimulatedPaymentAdapter()
-    from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
+    from paysplit.adapters.payment.paystack import (
+        MockTransferPaystackAdapter,
+        PaystackPaymentAdapter,
+    )
 
-    return PaystackPaymentAdapter(
+    adapter_class = PaystackPaymentAdapter
+    if settings.PAYSTACK_MOCK_TRANSFERS:
+        logger.warning("PAYSTACK_MOCK_TRANSFERS is on: no payout reaches a bank account")
+        adapter_class = MockTransferPaystackAdapter
+    return adapter_class(
         secret_key=settings.PAYSTACK_SECRET_KEY,
         webhook_secret=settings.PAYSTACK_WEBHOOK_SECRET,
         base_url=settings.PAYSTACK_BASE_URL,
