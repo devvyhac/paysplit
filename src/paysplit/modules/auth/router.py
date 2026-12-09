@@ -9,9 +9,15 @@ from paysplit.common.config import Settings
 from paysplit.common.db import get_db
 from paysplit.common.rate_limit import rate_limit
 from paysplit.modules.auth import service
-from paysplit.modules.auth.dependencies import current_user, public_route, require_admin
+from paysplit.modules.auth.dependencies import (
+    current_user,
+    public_route,
+    require_admin,
+    require_verified_email,
+)
 from paysplit.modules.auth.models import User
 from paysplit.modules.auth.schemas import (
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     LogoutRequest,
@@ -251,6 +257,35 @@ def reset_password(
     """Reset password using a single-use token."""
     return service.reset_password(
         session,
+        payload=payload,
+        ip_address=_client_ip(request),
+    )
+
+
+@router.post(
+    "/change-password",
+    response_model=TokenPairResponse,
+    dependencies=[
+        Depends(
+            rate_limit(
+                "change_password",
+                max_attr="RATE_LIMIT_CHANGE_PASSWORD_MAX",
+                window_attr="RATE_LIMIT_CHANGE_PASSWORD_WINDOW_SECONDS",
+            )
+        ),
+    ],
+)
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    user: User = Depends(require_verified_email),
+    session: Session = Depends(get_db),
+) -> TokenPairResponse:
+    """Change the signed-in user's password and replace all of their sessions."""
+    return service.change_password(
+        session,
+        settings=_settings(request),
+        user=user,
         payload=payload,
         ip_address=_client_ip(request),
     )

@@ -171,7 +171,7 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 
 | Group | Routes |
 | --- | --- |
-| Auth | `POST /auth/register`, `/auth/verify-email`, `/auth/verify-email-otp`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `GET /auth/me` |
+| Auth | `POST /auth/register`, `/auth/verify-email`, `/auth/verify-email-otp`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/change-password`, `GET /auth/me` |
 | Profile | `GET`, `PATCH /me`, `PUT /me/profile` |
 | KYC | `POST /kyc/start`, `/kyc/submit-code`, `/kyc/liveness`, `GET /kyc/status` |
 | Salary account | `POST`, `GET /salary-account`, `GET /salary-account/balance` |

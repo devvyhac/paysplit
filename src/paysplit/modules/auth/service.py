@@ -26,6 +26,7 @@ from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.email_templates import render_verify_email
 from paysplit.modules.auth.models import OneTimeToken, RefreshToken, User
 from paysplit.modules.auth.schemas import (
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     LogoutRequest,
@@ -656,3 +657,61 @@ def reset_password(
     )
     session.commit()
     return MessageResponse(message="Password reset successfully.")
+
+
+def change_password(
+    session: Session,
+    *,
+    settings: Settings,
+    user: User,
+    payload: ChangePasswordRequest,
+    ip_address: str | None,
+) -> TokenPairResponse:
+    """Change the password, end every session and start a new one for the caller."""
+    session.refresh(user, with_for_update=True)
+
+    if not verify_password(payload.current_password, user.password_hash):
+        audit_service.record(
+            session,
+            action="auth.password_change_failed",
+            actor_user_id=user.id,
+            actor_role=user.role,
+            target_type="user",
+            target_id=str(user.id),
+            ip_address=ip_address,
+        )
+        session.commit()
+        # Not a 401: the access token is valid, so clients must not try to refresh it.
+        raise BadRequestError(
+            code="INVALID_CURRENT_PASSWORD",
+            message="Current password is incorrect.",
+        )
+
+    now = datetime.now(UTC)
+    user.password_hash = hash_password(payload.new_password)
+    active_tokens = (RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+    # Lock first so an in-flight rotation commits before the update takes its
+    # snapshot; otherwise the rotated successor would survive.
+    session.execute(select(RefreshToken.id).where(*active_tokens).with_for_update())
+    session.execute(update(RefreshToken).where(*active_tokens).values(revoked_at=now))
+    session.execute(
+        update(OneTimeToken)
+        .where(
+            OneTimeToken.user_id == user.id,
+            OneTimeToken.purpose == "password_reset",
+            OneTimeToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
+    pair, _ = _issue_token_pair(session, settings=settings, user=user, family_id=uuid.uuid4())
+    audit_service.record(
+        session,
+        action="auth.password_changed",
+        actor_user_id=user.id,
+        actor_role=user.role,
+        target_type="user",
+        target_id=str(user.id),
+        ip_address=ip_address,
+    )
+    session.commit()
+    return pair

@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     RATE_LIMIT_RESEND_WINDOW_SECONDS: int = Field(default=60, ge=1)
     RATE_LIMIT_VERIFY_OTP_MAX: int = Field(default=10, ge=1)
     RATE_LIMIT_VERIFY_OTP_WINDOW_SECONDS: int = Field(default=60, ge=1)
+    RATE_LIMIT_CHANGE_PASSWORD_MAX: int = Field(default=5, ge=1)
+    RATE_LIMIT_CHANGE_PASSWORD_WINDOW_SECONDS: int = Field(default=60, ge=1)
     RATE_LIMIT_FORGOT_PASSWORD_MAX: int = Field(default=3, ge=1)
     RATE_LIMIT_FORGOT_PASSWORD_WINDOW_SECONDS: int = Field(default=60, ge=1)
 

@@ -97,6 +97,23 @@ class ResetPasswordRequest(BaseRequest):
         return self
 
 
+class ChangePasswordRequest(BaseRequest):
+    """Change the signed-in user's password."""
+
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+
+    @model_validator(mode="after")
+    def _check_passwords(self) -> ChangePasswordRequest:
+        _validate_password_strength(self.new_password)
+        if self.new_password != self.confirm_password:
+            raise ValueError("Passwords do not match.")
+        if self.new_password == self.current_password:
+            raise ValueError("New password must differ from the current password.")
+        return self
+
+
 class MessageResponse(BaseResponse):
     """Generic status message response."""
 
