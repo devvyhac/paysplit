@@ -169,6 +169,17 @@ def destination_totals(session: Session, *, user_id: UUID) -> dict[tuple[str, UU
     return {(kind, destination_id): int(total) for kind, destination_id, total in rows}
 
 
+def type_totals(session: Session, *, user_id: UUID) -> dict[tuple[str, str], int]:
+    """Amounts summed over the transaction history, keyed by (type, status)."""
+    union = _union(user_id)
+    rows = session.execute(
+        select(union.c.type, union.c.status, func.sum(union.c.amount_kobo)).group_by(
+            union.c.type, union.c.status
+        )
+    )
+    return {(kind, status): int(total) for kind, status, total in rows}
+
+
 def _filtered(
     user_id: UUID,
     *,

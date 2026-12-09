@@ -234,6 +234,7 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 | Profile | `GET`, `PATCH /me`, `PUT /me/profile`, `/me/expected-salary-day`, `GET /me/export` |
 | KYC | `POST /kyc/start`, `/kyc/submit-code`, `/kyc/liveness`, `GET /kyc/status` |
 | Salary account | `POST`, `GET /salary-account`, `GET /salary-account/balance` |
+| Dashboard | `GET /dashboard` |
 | Wallets | `GET`, `POST /wallets`, `GET`, `PATCH`, `DELETE /wallets/{id}`, `POST /wallets/{id}/move-to-salary` |
 | Banks and beneficiaries | `GET /banks`, `POST /beneficiaries/resolve`, `GET`, `POST /beneficiaries`, `GET`, `PATCH`, `DELETE /beneficiaries/{id}` |
 | Rules | `GET`, `POST /rules`, `GET`, `PATCH`, `DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause`, `/resume` |
@@ -248,6 +249,12 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 rules and transactions as one JSON download. Account numbers are masked; passwords, tokens and
 encrypted values are never included. It needs a verified email, is rate limited, and each export
 is written to `audit_logs`.
+
+`GET /dashboard` returns the caller's salary received, allocated, pending payouts, wallet
+balances, remaining salary and next expected salary date in integer kobo, from one consistent
+database snapshot. Totals are all-time. Failed and reversed payouts are not counted as paid, and
+`salary_received = allocated + pending_payouts + remaining_salary - wallet_returned`. It needs a
+verified email.
 
 State-changing money routes (`run-now`, `move-to-salary`) require an `Idempotency-Key` header.
 
