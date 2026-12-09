@@ -73,6 +73,7 @@ def test_alembic_database_url_falls_back_to_database_url() -> None:
     settings = Settings(
         _env_file=None,
         DATABASE_URL="postgresql+psycopg://u:p@localhost:5432/db",
+        DIRECT_DATABASE_URL=None,  # CI exports one
         JWT_SECRET="a-very-secure-jwt-secret-key-012345",
         BREVO_API_KEY="xkeysib-test-123456",
         PII_ENCRYPTION_KEY=_VALID_FERNET,
