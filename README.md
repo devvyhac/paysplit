@@ -8,7 +8,7 @@ double-entry ledger.
 Built with FastAPI, SQLAlchemy 2 and PostgreSQL. Payments run through Paystack, identity
 verification through Didit, and transactional email through Brevo.
 
-- **Live URL:** `[LIVE URL NOT YET ADDED]`
+- **Live URL:** <https://paysplit-9juz.onrender.com>
 - **Payouts can be mocked in test mode.** With `PAYSTACK_MOCK_TRANSFERS=true`, beneficiary
   payouts are marked successful and no money reaches a bank account. See
   [Mock payouts](#mock-payouts-test-mode).
@@ -245,6 +245,11 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 | Webhooks | `POST /webhooks/payments`, `/webhooks/transfers`, `/webhooks/kyc` (signature-verified) |
 | Admin | `GET /admin/ping`, `/admin/overview`, `/admin/users`, `/admin/salary-payments`, `/admin/audit-logs`, `/admin/simulated-pay-ins` (not in production) |
 | Ops | `GET /health/live`, `GET /health/ready` |
+
+Paystack allows one webhook URL, so point it at `/api/v1/webhooks/payments`. That route settles
+`transfer.*` events exactly as `/webhooks/transfers` does: same signature check, same
+verified-funds requirement, same deduplication. A transfer reference PaySplit does not know is
+acknowledged and ignored.
 
 `GET /me/export` returns the caller's profile, salary account, wallets and beneficiaries, split
 rules and transactions as one JSON download. Account numbers are masked; passwords, tokens and

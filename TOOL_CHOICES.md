@@ -23,10 +23,9 @@ the ledger is debited and no money reaches a bank account. See
 no `await` between taking a row lock and committing. Authentication is a per-route dependency,
 and a test fails if a route is neither declared public nor guarded.
 
-**Trade-off.** Concurrency for normal routes is bounded by the server's thread pool and the
-database connection pool. The three webhook routes are `async def` (they need the raw request
-body) but do their database work synchronously, so that work blocks the event loop while it runs.
-Only the Paystack pay-in parsing, which calls Paystack, is moved to a thread.
+**Trade-off.** Concurrency is bounded by the server's thread pool and the database connection
+pool. The three webhook routes are plain functions too, so their database and provider calls run
+in the thread pool; only reading the raw body, which signature checks need, is `async`.
 
 **Code.**
 
@@ -160,10 +159,9 @@ credited. The one exception is a `sim_` reference with a test or empty key outsi
   be funded, and per-user balances exist only in our ledger.
 - If Paystack asks for an OTP to confirm a transfer, an unattended worker cannot supply it, so the
   payout is marked failed and the reserved money returns to the salary account.
-- Pay-in and transfer webhooks have separate routes (`/webhooks/payments` and
-  `/webhooks/transfers`), and the pay-in route does not apply transfer events. With Paystack's
-  single webhook URL pointed at the pay-in route, payouts settle through the worker's status
-  lookups instead.
+- Paystack allows one webhook URL, so the pay-in route (`/webhooks/payments`) also settles
+  `transfer.*` events, with the same signature, funding-mode and deduplication checks as
+  `/webhooks/transfers`. Transfers with an unknown reference are acknowledged and ignored.
 
 **Mock payouts.** Because a test account may be unable to send transfers,
 `PAYSTACK_MOCK_TRANSFERS=true` fakes only the send. It is off by default, startup fails if it is
