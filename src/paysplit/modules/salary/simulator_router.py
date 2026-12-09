@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -80,6 +80,17 @@ class Submission(BaseRequest):
     delay_seconds: int = Field(default=0, strict=True, ge=0, le=3600)
 
 
+SplitStatus = Literal[
+    "queued",
+    "processing",
+    "pending",
+    "successful",
+    "partially_completed",
+    "failed",
+    "not_executed",
+]
+
+
 class PayInResponse(BaseModel):
     reference: str
     customer_id: UUID
@@ -91,18 +102,7 @@ class PayInResponse(BaseModel):
     credited_at: datetime | None
     failure_code: str | None
     duplicate: bool
-    split_status: (
-        Literal[
-            "queued",
-            "processing",
-            "pending",
-            "successful",
-            "partially_completed",
-            "failed",
-            "not_executed",
-        ]
-        | None
-    )
+    split_status: SplitStatus | None
 
 
 def customer_response(user: User, account: CollectionAccount) -> CustomerResponse:
@@ -122,7 +122,7 @@ def customer_response(user: User, account: CollectionAccount) -> CustomerRespons
 def pay_in_response(
     session: Session, pay_in: SimulatedPayIn, *, duplicate: bool = False
 ) -> PayInResponse:
-    split_status = None
+    split_status: SplitStatus | None = None
     if pay_in.status == "credited":
         payment = session.scalar(
             select(SalaryPayment).where(SalaryPayment.provider_reference == pay_in.reference)
@@ -132,17 +132,20 @@ def pay_in_response(
         else:
             execution = split_service.execution_for_payment(session, payment.id)
             if execution is not None:
-                split_status = execution.status
+                split_status = cast(SplitStatus, execution.status)
             else:
                 job = session.scalar(
                     select(Job).where(Job.idempotency_key == f"split:{payment.id}")
                 )
-                split_status = {
+                job_states: dict[str, SplitStatus] = {
                     "pending": "queued",
                     "processing": "processing",
                     "completed": "not_executed",
                     "dead_letter": "failed",
-                }.get(job.status if job is not None else "pending", "queued")
+                }
+                split_status = job_states.get(
+                    job.status if job is not None else "pending", "queued"
+                )
     return PayInResponse(
         reference=pay_in.reference,
         customer_id=pay_in.customer_id,

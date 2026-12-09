@@ -15,9 +15,7 @@ depends_on = None
 
 def upgrade() -> None:
     op.drop_constraint("uq_beneficiary_transfers_item", "beneficiary_transfers", type_="unique")
-    op.create_index(
-        "ix_beneficiary_transfers_item", "beneficiary_transfers", ["execution_item_id"]
-    )
+    op.create_index("ix_beneficiary_transfers_item", "beneficiary_transfers", ["execution_item_id"])
     # Failed and reversed attempts stay as history; only one attempt per item may move money.
     op.create_index(
         "uq_beneficiary_transfers_live_item",

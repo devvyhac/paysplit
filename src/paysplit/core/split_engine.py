@@ -21,6 +21,9 @@ class SplitRuleInput:
     destination_available: bool = True
 
 
+SkipReason = Literal["destination_unavailable", "zero_amount", "insufficient_funds"]
+
+
 @dataclass(frozen=True, slots=True)
 class SplitDecision:
     rule: SplitRuleInput
@@ -28,7 +31,7 @@ class SplitDecision:
     available_before_kobo: int
     allocated_kobo: int
     status: Literal["allocate", "skipped"]
-    reason: Literal["destination_unavailable", "zero_amount", "insufficient_funds"] | None
+    reason: SkipReason | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +64,7 @@ def plan_split(
         requested = (
             rule.value if rule.method == "fixed" else base_amount_kobo * rule.value // 10_000
         )
-        reason = None
+        reason: SkipReason | None = None
         if not rule.destination_available:
             reason = "destination_unavailable"
         elif requested <= 0:
