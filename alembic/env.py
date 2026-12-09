@@ -16,6 +16,7 @@ from paysplit.modules.beneficiaries import models as _beneficiaries_models  # no
 from paysplit.modules.collection_accounts import models as _collection_models  # noqa: F401
 from paysplit.modules.kyc import models as _kyc_models  # noqa: F401
 from paysplit.modules.ledger import models as _ledger_models  # noqa: F401
+from paysplit.modules.notifications import models as _notification_models  # noqa: F401
 from paysplit.modules.rules import models as _rules_models  # noqa: F401
 from paysplit.modules.salary import models as _salary_models  # noqa: F401
 from paysplit.modules.splits import models as _split_models  # noqa: F401

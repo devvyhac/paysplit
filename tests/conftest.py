@@ -24,6 +24,7 @@ from paysplit.modules.collection_accounts import models as _collection_models  #
 from paysplit.modules.kyc import models as _kyc_models  # noqa: F401
 from paysplit.modules.kyc.models import TransactionLimit
 from paysplit.modules.ledger import models as _ledger_models  # noqa: F401
+from paysplit.modules.notifications import models as _notification_models  # noqa: F401
 from paysplit.modules.rules import models as _rules_models  # noqa: F401
 from paysplit.modules.salary import models as _salary_models  # noqa: F401
 from paysplit.modules.splits import models as _split_models  # noqa: F401
@@ -151,7 +152,7 @@ def pg_session_factory(pg_engine) -> Iterator[sessionmaker[Session]]:
                 "collection_accounts, "
                 "ledger_entries, ledger_transactions, ledger_accounts, "
                 "provider_events, kyc_events, kyc_verifications, "
-                "user_profiles, email_logs, jobs, audit_logs, one_time_tokens, "
+                "user_profiles, notifications, email_logs, jobs, audit_logs, one_time_tokens, "
                 "refresh_tokens, users RESTART IDENTITY CASCADE"
             )
         )

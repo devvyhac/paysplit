@@ -59,7 +59,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 | Splits | Advisory preview, confirmed run with idempotency key, per-rule outcomes, run history |
 | Transfers | Outbox-driven dispatch, status reconciliation, transfer webhooks |
 | Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
-| Notifications | Email on salary received, successful payout, and failed or reversed payout |
+| Notifications | Email and in-app notification on salary received, successful payout, and failed or reversed payout |
 | Operations | Audit log, rate limiting, health probes, admin pay-in simulator |
 
 ## Requirements
@@ -211,6 +211,7 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 | Rules | `GET`, `POST /rules`, `GET`, `PATCH`, `DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause`, `/resume` |
 | Splits | `POST /splits/preview`, `POST /splits/run-now`, `GET /splits`, `GET /splits/{id}`, `POST /splits/{id}/retry-failed` |
 | Transactions | `GET /transactions`, `/transactions/statement`, `/transactions/{id}`, `/transactions/{id}/receipt` |
+| Notifications | `GET /notifications`, `POST /notifications/{id}/read` |
 | Webhooks | `POST /webhooks/payments`, `/webhooks/transfers`, `/webhooks/kyc` (signature-verified) |
 | Admin | `GET /admin/ping`, `/admin/simulated-pay-ins` (not in production) |
 | Ops | `GET /health/live`, `GET /health/ready` |
