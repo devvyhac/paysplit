@@ -39,7 +39,7 @@ class BankListResponse(BaseResponse):
 
 
 class BeneficiaryResolveRequest(BaseRequest):
-    """Request payload for resolving a bank account number via Flutterwave."""
+    """Request payload for resolving a bank account number via Paystack."""
 
     bank_code: str = Field(min_length=1, max_length=32)
     account_number: str = Field(min_length=10, max_length=10, pattern=r"^\d{10}$")

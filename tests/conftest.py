@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 from cryptography.fernet import Fernet
-from pydantic import ValidationError
 from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -36,23 +36,54 @@ _DEFAULT_TEST_DB_URL = "postgresql+psycopg://paysplit:paysplit@localhost:5432/pa
 TEST_FERNET_KEY = Fernet.generate_key().decode("utf-8")
 
 
+_LOCAL_DB_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _config_value(name: str) -> str | None:
+    """Read a setting from the process environment, then from the repo's .env file."""
+    if os.environ.get(name):
+        return os.environ[name]
+    env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
+    if os.path.isfile(env_path):
+        with open(env_path, encoding="utf-8") as fh:
+            for line in fh.read().replace("\r", "").splitlines():
+                key, sep, value = line.partition("=")
+                if sep and key.strip() == name:
+                    return value.strip().strip("\"'") or None
+    return None
+
+
+def _endpoint(url: str) -> tuple[str, str | None]:
+    parsed = make_url(url)
+    return (parsed.host or "").replace("-pooler", ""), parsed.database
+
+
 def _resolve_test_db_url() -> str:
-    env_url = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL")
-    if env_url:
-        return env_url
-    try:
-        return Settings().DATABASE_URL  # type: ignore[call-arg]
-    except ValidationError:
-        env_path = os.path.join(os.getcwd(), ".env")
-        if os.path.isfile(env_path):
-            with open(env_path, encoding="utf-8") as fh:
-                for line in fh:
-                    stripped = line.strip()
-                    if stripped.startswith("DATABASE_URL="):
-                        val = stripped.split("=", 1)[1].strip().strip('"').strip("'")
-                        if val:
-                            return val
-        return _DEFAULT_TEST_DB_URL
+    """Return the database the tests may TRUNCATE, and refuse anything unsafe.
+
+    Integration fixtures wipe every table. They never use DATABASE_URL. A non-local
+    database needs ALLOW_REMOTE_TEST_DATABASE=1 and must not be an application database.
+    """
+    url = _config_value("TEST_DATABASE_URL") or _DEFAULT_TEST_DB_URL
+    if url.startswith("postgresql://"):
+        url = url.replace("postgresql://", "postgresql+psycopg://", 1)
+    parsed = make_url(url)
+    if parsed.host not in _LOCAL_DB_HOSTS:
+        if _config_value("ALLOW_REMOTE_TEST_DATABASE") != "1":
+            pytest.exit(
+                f"Refusing to run tests: TEST_DATABASE_URL host {parsed.host!r} is not local. "
+                "Tests delete all data in their database. Use localhost Postgres, or set "
+                "ALLOW_REMOTE_TEST_DATABASE=1 for a disposable remote test database.",
+                returncode=2,
+            )
+        for name in ("DATABASE_URL", "DIRECT_DATABASE_URL"):
+            app_url = _config_value(name)
+            if app_url and _endpoint(app_url) == _endpoint(url):
+                pytest.exit(
+                    f"Refusing to run tests: TEST_DATABASE_URL is the same database as {name}.",
+                    returncode=2,
+                )
+    return url
 
 
 def make_test_settings(**overrides: Any) -> Settings:
@@ -62,6 +93,9 @@ def make_test_settings(**overrides: Any) -> Settings:
         "DATABASE_URL": _resolve_test_db_url(),
         "JWT_SECRET": "test-jwt-secret-key-at-least-32-bytes-01",
         "PII_ENCRYPTION_KEY": TEST_FERNET_KEY,
+        # Never inherit provider or funding mode from the developer's .env.
+        "PAYMENT_PROVIDER": "auto",
+        "PAYOUT_FUNDING_MODE": "simulator",
         "DIDIT_API_KEY": "test-didit-api-key",
         "DIDIT_WEBHOOK_SECRET": "test-didit-webhook-secret",
         "BREVO_API_KEY": "xkeysib-test-dummy-key-0001",

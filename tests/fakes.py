@@ -9,7 +9,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from paysplit.adapters.payment.flutterwave import FlutterwavePaymentAdapter
+from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
 from paysplit.adapters.payment.port import (
     BankInfo,
     PayInWebhookEvent,
@@ -80,9 +80,7 @@ class FakeVerificationAdapter:
     ) -> VerificationCodeResult:
         self.calls.append("submit_code")
         verified = code == self.valid_code
-        identity_status = (
-            StepStatus.PASSED.value if verified else StepStatus.ACTION_REQUIRED.value
-        )
+        identity_status = StepStatus.PASSED.value if verified else StepStatus.ACTION_REQUIRED.value
         return VerificationCodeResult(
             provider=self.provider_name,
             provider_reference=provider_reference,
@@ -179,9 +177,7 @@ class FakeVerificationAdapter:
                 provider_reference=provider_ref,
                 overall_status=KycStatus.REVERIFICATION_REQUIRED,
                 raw_status=raw_status,
-                failure_reason=str(
-                    payload.get("failure_reason") or "Reverification required."
-                ),
+                failure_reason=str(payload.get("failure_reason") or "Reverification required."),
             )
         return VerificationWebhookEvent(
             provider=self.provider_name,
@@ -197,12 +193,12 @@ class FakeVerificationAdapter:
 class FakePaymentProvider:
     """Deterministic in-memory PaymentProvider for unit and integration tests."""
 
-    provider_name: str = "flutterwave"
+    provider_name: str = "paystack"
 
     def __init__(
         self,
         *,
-        webhook_secret: str = "test-flutterwave-webhook-secret",
+        webhook_secret: str = "test-paystack-webhook-secret",
         fail_on_create: bool = False,
         fail_on_banks: bool = False,
         fail_on_resolve: bool = False,
@@ -215,7 +211,7 @@ class FakePaymentProvider:
         self.fail_on_resolve = fail_on_resolve
         self.invalid_accounts = invalid_accounts or {"0000000000"}
         self.calls: list[str] = []
-        self._delegate = FlutterwavePaymentAdapter(
+        self._delegate = PaystackPaymentAdapter(
             secret_key="",
             webhook_secret=webhook_secret,
             app_env=app_env,
@@ -236,7 +232,7 @@ class FakePaymentProvider:
         if self.fail_on_create:
             raise PaymentProviderError(
                 code="PAYMENT_PROVIDER_ERROR",
-                message="Simulated Flutterwave DVA failure.",
+                message="Simulated Paystack DVA failure.",
                 status_code=502,
                 retryable=True,
             )
@@ -294,7 +290,7 @@ class FakePaymentProvider:
         if self.fail_on_banks:
             raise PaymentProviderError(
                 code="PAYMENT_PROVIDER_ERROR",
-                message="Simulated Flutterwave bank list outage.",
+                message="Simulated Paystack bank list outage.",
                 status_code=502,
                 retryable=True,
             )
@@ -314,7 +310,7 @@ class FakePaymentProvider:
         if self.fail_on_resolve:
             raise PaymentProviderError(
                 code="PAYMENT_PROVIDER_ERROR",
-                message="Simulated Flutterwave resolve outage.",
+                message="Simulated Paystack resolve outage.",
                 status_code=502,
                 retryable=True,
             )

@@ -47,13 +47,15 @@ class Settings(BaseSettings):
     DIDIT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
 
     # Payments
-    PAYMENT_PROVIDER: Literal["auto", "simulator", "flutterwave"] = "auto"
+    PAYMENT_PROVIDER: Literal["auto", "simulator", "paystack"] = "auto"
     PAYOUT_FUNDING_MODE: Literal["simulator", "verified_funds"] = "simulator"
-    FLUTTERWAVE_SECRET_KEY: str = ""
-    FLUTTERWAVE_WEBHOOK_SECRET: str = ""
-    FLUTTERWAVE_BASE_URL: str = "https://api.flutterwave.com/v3"
-    FLUTTERWAVE_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
-    FLUTTERWAVE_VIRTUAL_ACCOUNT_BANK_CODE: str = ""
+    PAYSTACK_SECRET_KEY: str = ""
+    # Blank signs and verifies webhooks with PAYSTACK_SECRET_KEY, which Paystack requires.
+    PAYSTACK_WEBHOOK_SECRET: str = ""
+    PAYSTACK_BASE_URL: str = "https://api.paystack.co"
+    PAYSTACK_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
+    # Blank selects test-bank for sk_test_ keys and wema-bank otherwise.
+    PAYSTACK_DVA_PREFERRED_BANK: str = ""
 
     # Email (Brevo)
     BREVO_API_KEY: str = Field(min_length=1)
@@ -97,13 +99,13 @@ class Settings(BaseSettings):
             raise ValueError("The payment simulator is unavailable in production")
         if self.APP_ENV == "production" and self.PAYOUT_FUNDING_MODE == "simulator":
             raise ValueError("Simulator-funded payouts are unavailable in production")
-        if self.PAYOUT_FUNDING_MODE == "verified_funds" and self.PAYMENT_PROVIDER != "flutterwave":
-            raise ValueError("Verified-funds mode requires the Flutterwave payment provider")
+        if self.PAYOUT_FUNDING_MODE == "verified_funds" and self.PAYMENT_PROVIDER != "paystack":
+            raise ValueError("Verified-funds mode requires the Paystack payment provider")
         return self
 
     @property
     def payment_simulator_enabled(self) -> bool:
-        return self.APP_ENV != "production" and self.PAYMENT_PROVIDER != "flutterwave"
+        return self.APP_ENV != "production" and self.PAYMENT_PROVIDER != "paystack"
 
     @property
     def alembic_database_url(self) -> str:

@@ -168,7 +168,7 @@ class TransferAttempt(Base):
     transfer_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("beneficiary_transfers.id", ondelete="RESTRICT"), nullable=False, index=True
     )
-    attempt_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    attempt_type: Mapped[str] = mapped_column(String(32), nullable=False)
     outcome: Mapped[str] = mapped_column(String(16), nullable=False)
     detail: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(

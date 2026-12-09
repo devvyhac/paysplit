@@ -80,7 +80,7 @@ def _make_due(session_factory, reference):
 def test_simulator_configuration_isolated_and_production_disallowed(monkeypatch):
     assert make_test_settings(PAYMENT_PROVIDER="auto").payment_simulator_enabled
     assert not make_test_settings(
-        APP_ENV="production", PAYMENT_PROVIDER="auto"
+        APP_ENV="production", PAYMENT_PROVIDER="paystack", PAYOUT_FUNDING_MODE="verified_funds"
     ).payment_simulator_enabled
     with pytest.raises(ValidationError, match="simulator is unavailable in production"):
         make_test_settings(APP_ENV="production", PAYMENT_PROVIDER="simulator")
@@ -121,7 +121,7 @@ def test_concurrent_provision_retries_collision_and_skips_identity_decryption(
 
     monkeypatch.setattr(simulator.secrets, "randbelow", next_number)
     monkeypatch.setattr(
-        "paysplit.modules.collection_accounts.service.decrypt_pii", unexpected_decryption
+        "paysplit.common.security.decrypt_pii", unexpected_decryption
     )
     with ThreadPoolExecutor(max_workers=4) as pool:
         responses = list(
@@ -316,27 +316,27 @@ def test_immediate_recheck_and_gateway_isolation(scenario, pg_session_factory, m
     assert second_account["provider"] == "simulator"
 
     def unexpected_upstream(*args, **kwargs):
-        pytest.fail("The payment simulator contacted Flutterwave")
+        pytest.fail("The payment simulator contacted Paystack")
 
-    monkeypatch.setattr("paysplit.adapters.payment.flutterwave.httpx.Client", unexpected_upstream)
+    monkeypatch.setattr("paysplit.adapters.payment.paystack.httpx.Client", unexpected_upstream)
     with pg_session_factory() as session:
         session.execute(
             update(CollectionAccount)
             .where(CollectionAccount.user_id == second.id)
-            .values(provider="flutterwave")
+            .values(provider="paystack")
         )
         session.commit()
 
-    assert client.get(ACCOUNT, headers=second_headers).json()["provider"] == "flutterwave"
+    assert client.get(ACCOUNT, headers=second_headers).json()["provider"] == "paystack"
     assert (
         client.post(ACCOUNT, headers=second_headers).json()["account_number"]
         == (second_account["account_number"])
     )
-    signature = settings.FLUTTERWAVE_WEBHOOK_SECRET
+    signature = settings.PAYSTACK_WEBHOOK_SECRET
     assert (
         client.post(
             "/api/v1/webhooks/payments",
-            headers={"verif-hash": signature},
+            headers={"x-paystack-signature": signature or "unsigned"},
             json={"account_number": first_account["account_number"]},
         ).status_code
         == 401
@@ -381,7 +381,7 @@ def test_immediate_recheck_and_gateway_isolation(scenario, pg_session_factory, m
         assert session.scalar(select(func.count()).select_from(ProviderEvent)) == 1
 
     monkeypatch.undo()
-    disabled_app = create_app(make_test_settings(PAYMENT_PROVIDER="flutterwave"))
+    disabled_app = create_app(make_test_settings(PAYMENT_PROVIDER="paystack"))
     with TestClient(disabled_app) as disabled:
         assert disabled.get(f"{BASE}/customers", headers=admin_headers).status_code == 404
 
@@ -406,3 +406,31 @@ def test_orphaned_simulator_job_does_not_block_other_jobs(pg_session_factory):
         assert orphan.attempts == 1
         assert orphan.last_error == "Simulated pay-in request not found"
         assert session.get(Job, email_id).status == "completed"
+
+
+def test_admin_lists_runs_and_inspects_rule_outcomes(scenario, pg_session_factory):
+    client, settings, admin, first, second = scenario
+    admin_headers = _auth_headers(admin, settings.JWT_SECRET)
+    first_headers = _auth_headers(first, settings.JWT_SECRET)
+    assert client.post(ACCOUNT, headers=first_headers).status_code in (200, 201)
+    submitted = client.post(
+        BASE,
+        headers={**admin_headers, "Idempotency-Key": "inspect-run"},
+        json={"customer_id": str(first.id), "amount_kobo": 50_000},
+    )
+    assert submitted.status_code == 201, submitted.text
+    reference = submitted.json()["reference"]
+    run_once(pg_session_factory, _StubEmailProvider())
+
+    listing = client.get(BASE, headers=admin_headers, params={"customer_id": str(first.id)})
+    assert listing.status_code == 200, listing.text
+    assert listing.json()["total"] == 1
+    assert listing.json()["items"][0]["reference"] == reference
+    assert client.get(BASE, headers=admin_headers, params={"status": "failed"}).json()["total"] == 0
+
+    detail = client.get(f"{BASE}/{reference}", headers=admin_headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["salary_payment_id"] is not None
+    assert detail.json()["amount_kobo"] == 50_000
+
+    assert client.get(BASE, headers=first_headers).status_code == 403

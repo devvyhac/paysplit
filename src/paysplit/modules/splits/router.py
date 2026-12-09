@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -49,6 +50,43 @@ class SplitResponse(BaseModel):
     items: list[SplitItemResponse]
     blockers: list[str] | None = None
     execution: dict | None = None
+
+
+class ExecutionSummary(BaseModel):
+    id: UUID
+    salary_payment_id: UUID
+    trigger: str
+    status: str
+    currency: str
+    base_amount_kobo: int
+    available_amount_kobo: int
+    remaining_kobo: int
+    started_at: datetime
+    completed_at: datetime | None
+
+
+class ExecutionListResponse(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[ExecutionSummary]
+
+
+@router.get("", response_model=ExecutionListResponse)
+def list_history(
+    user: VerifiedUser,
+    session: Database,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """List the caller's split runs, newest first."""
+    return service.list_executions(session, owner_id=user.id, limit=limit, offset=offset)
+
+
+@router.get("/{execution_id}", response_model=SplitResponse)
+def get_history_item(execution_id: UUID, user: VerifiedUser, session: Database) -> dict[str, Any]:
+    """Return one of the caller's split runs with per-rule outcomes."""
+    return service.get_execution(session, execution_id=execution_id, owner_id=user.id)
 
 
 @router.post("/preview", response_model=SplitResponse)

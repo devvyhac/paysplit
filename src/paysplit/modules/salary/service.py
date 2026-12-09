@@ -109,8 +109,8 @@ def process_pay_in_webhook(
             "simulated"
             if event.provider == "simulator"
             or (
-                event.provider == "flutterwave"
-                and event.provider_reference.startswith("flutterwave:sim_")
+                event.provider == "paystack"
+                and event.provider_reference.startswith("paystack:sim_")
             )
             else "provider_verified"
         ),

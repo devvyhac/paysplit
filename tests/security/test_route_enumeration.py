@@ -11,6 +11,7 @@ from tests.conftest import make_test_settings
 from paysplit.main import create_app
 from paysplit.modules.auth.dependencies import (
     PUBLIC_ROUTES,
+    current_split_user,
     current_user,
     public_route,
     require_admin,
@@ -19,6 +20,7 @@ from paysplit.modules.auth.dependencies import (
 
 _AUTH_DEPS: tuple[Callable[..., Any], ...] = (
     current_user,
+    current_split_user,
     require_verified_email,
     require_admin,
 )

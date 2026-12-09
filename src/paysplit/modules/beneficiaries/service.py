@@ -40,7 +40,9 @@ def _raise_provider_app_error(exc: PaymentProviderError) -> NoReturn:
 
 
 def _to_response(
-    beneficiary: Beneficiary, *, existing_rule: ExistingRuleSummary | None = None,
+    beneficiary: Beneficiary,
+    *,
+    existing_rule: ExistingRuleSummary | None = None,
 ) -> BeneficiaryResponse:
     masked = mask_identifier(f"000000{beneficiary.account_last4}", visible_digits=4)
     return BeneficiaryResponse(
@@ -196,9 +198,7 @@ def list_beneficiaries(
     )
     if cursor is not None:
         cursor_dt, cursor_id = decode_cursor(cursor)
-        stmt = stmt.where(
-            tuple_(Beneficiary.created_at, Beneficiary.id) < (cursor_dt, cursor_id)
-        )
+        stmt = stmt.where(tuple_(Beneficiary.created_at, Beneficiary.id) < (cursor_dt, cursor_id))
 
     stmt = stmt.order_by(Beneficiary.created_at.desc(), Beneficiary.id.desc()).limit(limit + 1)
     rows = list(session.scalars(stmt).all())
@@ -212,7 +212,10 @@ def list_beneficiaries(
     )
 
     rules = destination_rule_summaries(
-        session, user.id, "beneficiary", [row.id for row in page_rows],
+        session,
+        user.id,
+        "beneficiary",
+        [row.id for row in page_rows],
     )
     return BeneficiaryListResponse(
         items=[_to_response(row, existing_rule=rules.get(row.id)) for row in page_rows],
@@ -246,7 +249,7 @@ def update_beneficiary(
     payload: BeneficiaryUpdateRequest,
     ip_address: str | None = None,
 ) -> BeneficiaryResponse:
-    """Update beneficiary; re-resolve via Flutterwave if bank_code or account_number changes."""
+    """Update beneficiary; re-resolve via Paystack if bank_code or account_number changes."""
     with session_factory() as session:
         existing = _get_owned_active_beneficiary(
             session,

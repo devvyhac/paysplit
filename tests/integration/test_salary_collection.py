@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -14,7 +16,7 @@ from tests.conftest import make_test_settings
 from tests.fakes import FakePaymentProvider
 
 from paysplit.adapters.email.port import EmailMessage, EmailSendResult
-from paysplit.adapters.payment.flutterwave import FlutterwavePaymentAdapter
+from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
 from paysplit.common.security import create_access_token, encrypt_pii, hash_password
 from paysplit.core.kyc_types import KycStatus, StepStatus
 from paysplit.main import create_app
@@ -43,7 +45,7 @@ def _create_user(
     email: str,
     kyc_approved: bool = True,
 ) -> User:
-    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
+    settings = make_test_settings(PAYMENT_PROVIDER="paystack")
     with session_factory() as session:
         user = User(
             email=email,
@@ -96,7 +98,7 @@ def _auth_headers(user: User, secret: str) -> dict[str, str]:
 def test_provision_and_get_salary_account_idempotent(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
+    settings = make_test_settings(PAYMENT_PROVIDER="paystack")
     app = create_app(settings)
     fake_payment = FakePaymentProvider()
     app.state.payment_provider = fake_payment
@@ -113,7 +115,7 @@ def test_provision_and_get_salary_account_idempotent(
             assert first_resp.status_code == 201
             body1 = first_resp.json()
             assert body1["status"] == "active"
-            assert body1["provider"] == "flutterwave"
+            assert body1["provider"] == "paystack"
             assert len(body1["account_number"]) == 10
             assert body1["bank_name"] == "Wema Bank"
             assert body1["currency"] == "NGN"
@@ -142,7 +144,7 @@ def test_provision_and_get_salary_account_idempotent(
 def test_provision_rejected_for_unverified_kyc(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
+    settings = make_test_settings(PAYMENT_PROVIDER="paystack")
     app = create_app(settings)
     fake_payment = FakePaymentProvider()
     app.state.payment_provider = fake_payment
@@ -164,7 +166,7 @@ def test_provision_rejected_for_unverified_kyc(
 def test_provision_failure_saves_failed_and_retries_cleanly(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
+    settings = make_test_settings(PAYMENT_PROVIDER="paystack")
     app = create_app(settings)
     fake_payment = FakePaymentProvider(fail_on_create=True)
     app.state.payment_provider = fake_payment
@@ -197,7 +199,7 @@ def test_provision_failure_saves_failed_and_retries_cleanly(
 def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
+    settings = make_test_settings(PAYMENT_PROVIDER="paystack")
     app = create_app(settings)
     fake_payment = FakePaymentProvider()
     app.state.payment_provider = fake_payment
@@ -214,8 +216,8 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
             # 1. Invalid signature -> 401 before JSON parsing or ProviderEvent write
             bad_sig_resp = client.post(
                 "/api/v1/webhooks/payments",
-                content=b'{"event":"charge.completed"}',
-                headers={"verif-hash": "invalid-sig"},
+                content=b'{"event":"charge.success"}',
+                headers={"x-paystack-signature": "invalid-sig"},
             )
             assert bad_sig_resp.status_code == 401
             assert bad_sig_resp.json()["error"]["code"] == "INVALID_WEBHOOK_SIGNATURE"
@@ -232,7 +234,7 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
                 content=sim.raw_body,
                 headers=sim.headers,
             )
-            assert ok_resp.status_code == 200
+            assert ok_resp.status_code == 200, ok_resp.text
             assert ok_resp.json() == {"status": "ok", "duplicate": False, "outcome": "credited"}
 
             # 3. Duplicate event_key -> 200 duplicate: true, 0 balance change
@@ -276,7 +278,7 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
 
             credited = session.scalars(
                 select(SalaryPayment).where(
-                    SalaryPayment.provider_reference == "flutterwave:sim_ref_salary_001"
+                    SalaryPayment.provider_reference == "paystack:sim_ref_salary_001"
                 )
             ).first()
             assert credited is not None
@@ -285,7 +287,7 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
 
             unmatched = session.scalars(
                 select(SalaryPayment).where(
-                    SalaryPayment.provider_reference == "flutterwave:sim_ref_unknown_001"
+                    SalaryPayment.provider_reference == "paystack:sim_ref_unknown_001"
                 )
             ).first()
             assert unmatched is not None
@@ -313,7 +315,7 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
 def test_concurrent_five_thread_webhook_replay_single_credit(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
+    settings = make_test_settings(PAYMENT_PROVIDER="paystack")
     app = create_app(settings)
     fake_payment = FakePaymentProvider()
     app.state.payment_provider = fake_payment
@@ -369,74 +371,80 @@ def test_concurrent_five_thread_webhook_replay_single_credit(
         app.state.engine.dispose()
 
 
-def test_flutterwave_verified_transfers_credit_same_account_once_per_transaction(
+def test_paystack_verified_transfers_credit_same_account_once_per_transaction(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
+    settings = make_test_settings(PAYMENT_PROVIDER="paystack", PAYOUT_FUNDING_MODE="verified_funds")
     app = create_app(settings)
-    user = _create_user(pg_session_factory, email="flutterwave@example.com")
+    user = _create_user(pg_session_factory, email="paystack@example.com")
     headers = _auth_headers(user, settings.JWT_SECRET)
-    request_reference = None
     provision_count = 0
+    secret = "sk_test_fixture"
 
     def transport(request: httpx.Request) -> httpx.Response:
-        nonlocal request_reference, provision_count
-        if request.method == "POST":
+        nonlocal provision_count
+        path = request.url.path
+        if path == "/customer":
+            data = {"customer_code": "CUS_example", "id": 7}
+        elif path == "/dedicated_account" and request.method == "GET":
+            data = []
+        elif path == "/dedicated_account":
             provision_count += 1
-            body = json.loads(request.content)
-            assert body["bvn"] == "12345678901"
-            request_reference = body["tx_ref"]
             data = {
                 "account_number": "0123456789",
-                "account_name": "Ada Okafor",
-                "bank_name": "Flutterwave MFB",
-                "order_ref": "URF_example",
+                "account_name": "TEST-MANAGED-ACCOUNT",
+                "bank": {"name": "Test Bank", "slug": "test-bank"},
+                "id": 10363575,
+                "active": True,
+                "currency": "NGN",
             }
         else:
-            transaction_id = int(request.url.path.split("/")[-2])
+            reference = path.rsplit("/", 1)[-1]
             data = {
-                "id": transaction_id,
-                "tx_ref": request_reference,
-                "status": "successful",
+                "id": int(reference.removeprefix("ref_")),
+                "reference": reference,
+                "status": "success",
+                "channel": "dedicated_nuban",
                 "currency": "NGN",
-                "payment_type": "bank_transfer",
-                "amount": "102.57",
+                "amount": 10257,
+                "authorization": {"receiver_bank_account_number": "0123456789"},
             }
-        return httpx.Response(200, json={"status": "success", "data": data})
+        return httpx.Response(200, json={"status": True, "data": data})
 
     with httpx.Client(transport=httpx.MockTransport(transport)) as upstream:
-        app.state.payment_provider = FlutterwavePaymentAdapter(
-            secret_key="FLWSECK_TEST-fixture",
-            webhook_secret="test-hash",
-            client=upstream,
-        )
+        app.state.payment_provider = PaystackPaymentAdapter(secret_key=secret, client=upstream)
         with TestClient(app) as client:
             first = client.post("/api/v1/salary-account", headers=headers)
             assert first.status_code == 201
             details = first.json()
-            assert details["provider"] == "flutterwave"
+            assert details["provider"] == "paystack"
+            assert details["bank_name"] == "Test Bank"
             repeated = client.post("/api/v1/salary-account", headers=headers)
             assert repeated.status_code == 200
             assert repeated.json() == details
             assert provision_count == 1
 
             for transaction_id in [1001, 1001, 1002]:
-                response = client.post(
-                    "/api/v1/webhooks/payments",
-                    headers={"verif-hash": "test-hash"},
-                    json={
-                        "event": "charge.completed",
+                body = json.dumps(
+                    {
+                        "event": "charge.success",
                         "data": {
                             "id": transaction_id,
-                            "tx_ref": request_reference,
-                            "status": "successful",
+                            "reference": f"ref_{transaction_id}",
+                            "status": "success",
+                            "channel": "dedicated_nuban",
                             "currency": "NGN",
-                            "payment_type": "bank_transfer",
-                            "amount": 1,
+                            "amount": 10257,
                         },
-                    },
+                    }
+                ).encode()
+                signature = hmac.new(secret.encode(), body, hashlib.sha512).hexdigest()
+                response = client.post(
+                    "/api/v1/webhooks/payments",
+                    headers={"x-paystack-signature": signature, "content-type": "application/json"},
+                    content=body,
                 )
-                assert response.status_code == 200
+                assert response.status_code == 200, response.text
             assert response.json()["outcome"] == "credited"
 
     with pg_session_factory() as session:
@@ -448,23 +456,29 @@ def test_flutterwave_verified_transfers_credit_same_account_once_per_transaction
         assert verify_account(session, account_id=ledger.id).computed_balance == 20514
 
 
-def test_flutterwave_timeout_stays_pending_without_second_assignment(
+def test_paystack_timeout_stays_pending_without_second_assignment(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
+    settings = make_test_settings(PAYMENT_PROVIDER="paystack")
     app = create_app(settings)
-    user = _create_user(pg_session_factory, email="flutterwave-timeout@example.com")
+    user = _create_user(pg_session_factory, email="paystack-timeout@example.com")
     headers = _auth_headers(user, settings.JWT_SECRET)
     calls = 0
 
     def timeout(request: httpx.Request) -> httpx.Response:
         nonlocal calls
+        if request.url.path == "/customer":
+            return httpx.Response(
+                200, json={"status": True, "data": {"customer_code": "C", "id": 1}}
+            )
+        if request.method == "GET":
+            return httpx.Response(200, json={"status": True, "data": []})
         calls += 1
         raise httpx.ReadTimeout("Provider did not reply", request=request)
 
     with httpx.Client(transport=httpx.MockTransport(timeout)) as upstream:
-        app.state.payment_provider = FlutterwavePaymentAdapter(
-            secret_key="FLWSECK_TEST-fixture",
+        app.state.payment_provider = PaystackPaymentAdapter(
+            secret_key="sk_test_fixture",
             client=upstream,
         )
         with TestClient(app) as client:
@@ -480,10 +494,10 @@ def test_flutterwave_timeout_stays_pending_without_second_assignment(
             assert calls == 1
 
 
-def test_duplicate_flutterwave_account_number_preserves_owner_and_blocks_retry(
+def test_duplicate_paystack_account_number_preserves_owner_and_blocks_retry(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
+    settings = make_test_settings(PAYMENT_PROVIDER="paystack")
     app = create_app(settings)
     original_user = _create_user(pg_session_factory, email="original-owner@example.com")
     second_user = _create_user(pg_session_factory, email="duplicate-recipient@example.com")
@@ -493,24 +507,25 @@ def test_duplicate_flutterwave_account_number_preserves_owner_and_blocks_retry(
 
     def transport(request: httpx.Request) -> httpx.Response:
         nonlocal calls
-        assert request.url.path == "/v3/virtual-account-numbers"
-        calls += 1
-        return httpx.Response(
-            200,
-            json={
-                "status": "success",
-                "data": {
-                    "account_number": "0123456789",
-                    "account_name": "Ada Okafor",
-                    "bank_name": "Flutterwave MFB",
-                    "order_ref": f"URF_fixture_{calls}",
-                },
-            },
-        )
+        path = request.url.path
+        if path == "/customer":
+            data = {"customer_code": f"CUS_{calls}", "id": calls + 1}
+        elif request.method == "GET":
+            data = []
+        else:
+            calls += 1
+            data = {
+                "account_number": "0123456789",
+                "account_name": "Ada Okafor",
+                "bank": {"name": "Test Bank"},
+                "id": 1000 + calls,
+                "active": True,
+            }
+        return httpx.Response(200, json={"status": True, "data": data})
 
     with httpx.Client(transport=httpx.MockTransport(transport)) as upstream:
-        app.state.payment_provider = FlutterwavePaymentAdapter(
-            secret_key="FLWSECK_TEST-fixture",
+        app.state.payment_provider = PaystackPaymentAdapter(
+            secret_key="sk_test_fixture",
             client=upstream,
         )
         with TestClient(app) as client:
@@ -538,4 +553,4 @@ def test_duplicate_flutterwave_account_number_preserves_owner_and_blocks_retry(
             select(CollectionAccount).where(CollectionAccount.user_id == second_user.id)
         )
         assert second is not None
-        assert second.provider_account_id == "URF_fixture_2"
+        assert second.provider_account_id == "1002"

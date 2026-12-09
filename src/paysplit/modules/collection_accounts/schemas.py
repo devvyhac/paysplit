@@ -8,6 +8,14 @@ from datetime import datetime
 from paysplit.common.schemas import BaseResponse
 
 
+class SalaryBalanceResponse(BaseResponse):
+    """Ledger-backed salary balance in integer minor units (kobo)."""
+
+    ledger_account_id: uuid.UUID
+    currency: str
+    balance_kobo: int
+
+
 class SalaryAccountResponse(BaseResponse):
     """Salary Collection Account details including full virtual NUBAN for employer transfers."""
 

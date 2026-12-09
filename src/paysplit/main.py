@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from paysplit.adapters.email.brevo import BrevoEmailProvider
-from paysplit.adapters.payment.flutterwave import FlutterwavePaymentAdapter
+from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
 from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
 from paysplit.adapters.verification.didit import DiditVerificationAdapter
 from paysplit.adapters.verification.router import VerificationRouter
@@ -31,6 +31,7 @@ from paysplit.modules.kyc.router import router as kyc_router
 from paysplit.modules.rules.router import router as rules_router
 from paysplit.modules.salary.simulator_router import router as simulated_pay_ins_router
 from paysplit.modules.splits.router import router as splits_router
+from paysplit.modules.transactions.router import router as transactions_router
 from paysplit.modules.users.router import router as users_router
 from paysplit.modules.wallets.router import router as wallets_router
 from paysplit.modules.webhooks.router import router as webhooks_router
@@ -114,12 +115,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if resolved_settings.payment_simulator_enabled:
         app.state.payment_provider = SimulatedPaymentAdapter()
     else:
-        app.state.payment_provider = FlutterwavePaymentAdapter(
-            secret_key=resolved_settings.FLUTTERWAVE_SECRET_KEY,
-            webhook_secret=resolved_settings.FLUTTERWAVE_WEBHOOK_SECRET,
-            base_url=resolved_settings.FLUTTERWAVE_BASE_URL,
-            timeout_seconds=resolved_settings.FLUTTERWAVE_TIMEOUT_SECONDS,
-            virtual_account_bank_code=resolved_settings.FLUTTERWAVE_VIRTUAL_ACCOUNT_BANK_CODE,
+        app.state.payment_provider = PaystackPaymentAdapter(
+            secret_key=resolved_settings.PAYSTACK_SECRET_KEY,
+            webhook_secret=resolved_settings.PAYSTACK_WEBHOOK_SECRET,
+            base_url=resolved_settings.PAYSTACK_BASE_URL,
+            timeout_seconds=resolved_settings.PAYSTACK_TIMEOUT_SECONDS,
+            preferred_bank=resolved_settings.PAYSTACK_DVA_PREFERRED_BANK,
             app_env=resolved_settings.APP_ENV,
         )
 
@@ -164,6 +165,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(beneficiaries_router, prefix="/api/v1")
     app.include_router(simulated_pay_ins_router, prefix="/api/v1")
     app.include_router(splits_router, prefix="/api/v1")
+    app.include_router(transactions_router, prefix="/api/v1")
     app.include_router(webhooks_router, prefix="/api/v1")
 
     return app

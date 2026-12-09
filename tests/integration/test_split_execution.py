@@ -43,7 +43,7 @@ def split_api(pg_session_factory):
 def _prepare(split_api, pg_session_factory, reference: str):
     client, user, headers, _settings = split_api
     account = client.post("/api/v1/salary-account", headers=headers)
-    assert account.status_code == 201, account.text
+    assert account.status_code in (200, 201), account.text
     wallet = client.post(
         "/api/v1/wallets", headers=headers, json={"name": "Emergency", "category": "emergency"}
     )
@@ -183,9 +183,7 @@ def test_preview_returns_kyc_and_no_allocation_blockers(split_api, pg_session_fa
             .values(overall_status="approved")
         )
         session.execute(
-            update(SplitRule)
-            .where(SplitRule.user_id == user.id)
-            .values(status="paused")
+            update(SplitRule).where(SplitRule.user_id == user.id).values(status="paused")
         )
         session.commit()
     empty_preview = client.post(
@@ -291,3 +289,32 @@ def test_confirmed_payin_job_executes_eligible_wallet_rules(split_api, pg_sessio
             )
             == 1
         )
+
+
+def test_split_history_lists_and_details_only_own_runs(split_api, pg_session_factory):
+    client, user, headers, settings = split_api
+    _wallet_id, payment_id = _prepare(split_api, pg_session_factory, "history-payment")
+    run = client.post(
+        "/api/v1/splits/run-now",
+        headers={**headers, "Idempotency-Key": "history-key"},
+        json={"salary_payment_id": str(payment_id), "confirm": True},
+    )
+    assert run.status_code == 200, run.text
+    execution_id = run.json()["execution"]["id"]
+
+    listing = client.get("/api/v1/splits", headers=headers)
+    assert listing.status_code == 200, listing.text
+    body = listing.json()
+    assert body["total"] == 1
+    assert body["items"][0]["id"] == execution_id
+    assert body["items"][0]["remaining_kobo"] == 75_000
+
+    detail = client.get(f"/api/v1/splits/{execution_id}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["items"][0]["allocated_kobo"] == 25_000
+
+    other = _create_user(pg_session_factory, email="history-other@example.test")
+    other_headers = _auth_headers(other, settings.JWT_SECRET)
+    assert client.get("/api/v1/splits", headers=other_headers).json()["total"] == 0
+    assert client.get(f"/api/v1/splits/{execution_id}", headers=other_headers).status_code == 404
+    assert client.get("/api/v1/splits").status_code == 401

@@ -7,7 +7,7 @@ from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from paysplit.common.errors import ConflictError, ForbiddenError, NotFoundError
@@ -329,9 +329,7 @@ def execute_split(
             return None
         raise ForbiddenError(code=readiness[0], message="The salary account is not active.")
     try:
-        kyc_service.assert_kyc_approved(
-            session, user, action="split_execution", for_update=True
-        )
+        kyc_service.assert_kyc_approved(session, user, action="split_execution", for_update=True)
     except ForbiddenError:
         if trigger == "automatic":
             return None
@@ -530,3 +528,57 @@ def execution_response(session: Session, execution: SplitExecution) -> dict[str,
             for i in items
         ],
     }
+
+
+def list_executions(
+    session: Session, *, owner_id: UUID, limit: int = 20, offset: int = 0
+) -> dict[str, Any]:
+    """Return an owner's split history, newest first, without item detail."""
+    total = session.scalar(
+        select(func.count()).select_from(SplitExecution).where(SplitExecution.user_id == owner_id)
+    )
+    rows = session.scalars(
+        select(SplitExecution)
+        .where(SplitExecution.user_id == owner_id)
+        .order_by(SplitExecution.created_at.desc(), SplitExecution.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    return {
+        "total": total or 0,
+        "limit": limit,
+        "offset": offset,
+        "items": [
+            {
+                "id": e.id,
+                "salary_payment_id": e.salary_payment_id,
+                "trigger": e.trigger,
+                "status": e.status,
+                "currency": e.currency,
+                "base_amount_kobo": e.base_amount_kobo,
+                "available_amount_kobo": e.available_amount_kobo,
+                "remaining_kobo": e.remaining_kobo,
+                "started_at": e.started_at,
+                "completed_at": e.completed_at,
+            }
+            for e in rows
+        ],
+    }
+
+
+def get_execution(session: Session, *, execution_id: UUID, owner_id: UUID | None) -> dict[str, Any]:
+    """Return one execution with items. owner_id=None is for admin callers only."""
+    query = select(SplitExecution).where(SplitExecution.id == execution_id)
+    if owner_id is not None:
+        query = query.where(SplitExecution.user_id == owner_id)
+    execution = session.scalar(query)
+    if execution is None:
+        raise NotFoundError(code="SPLIT_EXECUTION_NOT_FOUND", message="Split run not found.")
+    result = execution_response(session, execution)
+    result["execution"].update(
+        id=execution.id,
+        started_at=execution.started_at,
+        completed_at=execution.completed_at,
+        funding_provenance=execution.funding_provenance,
+    )
+    return result

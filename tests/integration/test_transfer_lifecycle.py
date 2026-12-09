@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 from tests.integration.test_salary_collection import _StubEmailProvider
-from tests.integration.test_split_execution import _prepare
+from tests.integration.test_split_execution import _prepare, split_api  # noqa: F401
 
 from paysplit.adapters.payment.port import TransferOutcomeEvent
 from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
@@ -21,7 +21,7 @@ from paysplit.modules.webhooks.service import ingest_transfer_outcome
 from paysplit.worker import Job, run_once
 
 
-def test_timeout_recovery_and_verified_reversal_are_idempotent(split_api, pg_session_factory):
+def test_timeout_recovery_and_verified_reversal_are_idempotent(split_api, pg_session_factory):  # noqa: F811
     client, user, headers, _settings = split_api
     _wallet_id, payment_id = _prepare(split_api, pg_session_factory, "transfer-timeout")
     beneficiary_response = client.post(
@@ -181,9 +181,7 @@ def test_timeout_recovery_and_verified_reversal_are_idempotent(split_api, pg_ses
     )
     with pg_session_factory() as session:
         failed_transfer = session.scalar(
-            select(BeneficiaryTransfer).where(
-                BeneficiaryTransfer.reference == failed_reference
-            )
+            select(BeneficiaryTransfer).where(BeneficiaryTransfer.reference == failed_reference)
         )
         assert failed_transfer.status == "failed"
         assert failed_transfer.release_transaction_id is not None
@@ -192,7 +190,7 @@ def test_timeout_recovery_and_verified_reversal_are_idempotent(split_api, pg_ses
         assert sum(entry.signed_amount for entry in release.entries) == 0
 
 
-def test_concurrent_run_replay_reserves_one_beneficiary_transfer(split_api, pg_session_factory):
+def test_concurrent_run_replay_reserves_one_beneficiary_transfer(split_api, pg_session_factory):  # noqa: F811
     client, user, headers, _settings = split_api
     _wallet_id, payment_id = _prepare(split_api, pg_session_factory, "transfer-concurrent")
     beneficiary_response = client.post(
@@ -240,9 +238,9 @@ def test_concurrent_run_replay_reserves_one_beneficiary_transfer(split_api, pg_s
             select(SplitExecution).where(SplitExecution.salary_payment_id == payment_id)
         )
         transfers = session.scalar(
-            select(func.count()).select_from(BeneficiaryTransfer).where(
-                BeneficiaryTransfer.user_id == user.id
-            )
+            select(func.count())
+            .select_from(BeneficiaryTransfer)
+            .where(BeneficiaryTransfer.user_id == user.id)
         )
         assert execution is not None
         assert transfers == 1

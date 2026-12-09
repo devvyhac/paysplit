@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -22,6 +22,7 @@ from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.rules.models import SplitRule
 from paysplit.modules.salary import simulator_service as service
 from paysplit.modules.salary.models import SalaryPayment, SimulatedPayIn
+from paysplit.modules.splits import service as split_service
 from paysplit.modules.splits.models import SplitExecution
 from paysplit.modules.wallets.models import Wallet
 from paysplit.worker import Job
@@ -218,9 +219,66 @@ def submit_pay_in(
     return pay_in_response(session, pay_in, duplicate=duplicate)
 
 
+class PayInListResponse(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[PayInResponse]
+
+
+class PayInDetailResponse(PayInResponse):
+    salary_payment_id: UUID | None
+    split: dict[str, Any] | None
+
+
+@router.get("")
+def list_pay_ins(
+    session: Database,
+    customer_id: UUID | None = None,
+    status: Literal["scheduled", "credited", "failed"] | None = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> PayInListResponse:
+    """List simulated pay-in runs, newest first, optionally filtered."""
+    query = select(SimulatedPayIn)
+    if customer_id is not None:
+        query = query.where(SimulatedPayIn.customer_id == customer_id)
+    if status is not None:
+        query = query.where(SimulatedPayIn.status == status)
+    total = session.scalar(select(func.count()).select_from(query.subquery()))
+    rows = session.scalars(
+        query.order_by(SimulatedPayIn.created_at.desc(), SimulatedPayIn.reference)
+        .limit(limit)
+        .offset(offset)
+    )
+    return PayInListResponse(
+        total=total or 0,
+        limit=limit,
+        offset=offset,
+        items=[pay_in_response(session, row) for row in rows],
+    )
+
+
 @router.get("/{reference}")
-def get_pay_in(reference: str, session: Database) -> PayInResponse:
-    return pay_in_response(session, service.get_request(session, reference))
+def get_pay_in(reference: str, session: Database) -> PayInDetailResponse:
+    """Inspect one run: submitted and confirmed amount, each rule's outcome, remainder."""
+    pay_in = service.get_request(session, reference)
+    base = pay_in_response(session, pay_in)
+    payment = session.scalar(
+        select(SalaryPayment).where(SalaryPayment.provider_reference == pay_in.reference)
+    )
+    split = None
+    if payment is not None:
+        execution = session.scalar(
+            select(SplitExecution).where(SplitExecution.salary_payment_id == payment.id)
+        )
+        if execution is not None:
+            split = split_service.get_execution(session, execution_id=execution.id, owner_id=None)
+    return PayInDetailResponse(
+        **base.model_dump(),
+        salary_payment_id=payment.id if payment is not None else None,
+        split=split,
+    )
 
 
 @router.post("/{reference}/replay")

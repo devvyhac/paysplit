@@ -10,12 +10,14 @@ from paysplit.adapters.payment.port import PaymentProvider, PaymentProviderError
 from paysplit.adapters.payment.simulator import SIMULATOR_PROVIDER
 from paysplit.common.errors import AppError, ConflictError, NotFoundError, ServiceUnavailableError
 from paysplit.common.logging import scrub_string
-from paysplit.common.security import decrypt_pii
 from paysplit.core.ledger_rules import AccountType
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.models import User
 from paysplit.modules.collection_accounts.models import CollectionAccount
-from paysplit.modules.collection_accounts.schemas import SalaryAccountResponse
+from paysplit.modules.collection_accounts.schemas import (
+    SalaryAccountResponse,
+    SalaryBalanceResponse,
+)
 from paysplit.modules.kyc import service as kyc_service
 from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.users.models import UserProfile
@@ -42,10 +44,9 @@ def provision_collection_account(
     *,
     payment_provider: PaymentProvider,
     user: User,
-    pii_encryption_key: str,
     ip_address: str | None = None,
 ) -> tuple[SalaryAccountResponse, bool]:
-    """Provision a Flutterwave virtual account in two lock-free transactions (AD-2, AD-9).
+    """Provision a Paystack virtual account in two lock-free transactions (AD-2, AD-9).
 
     Returns (SalaryAccountResponse, created) where created=True maps to HTTP 201 and
     created=False maps to HTTP 200 when an active account already exists.
@@ -55,7 +56,7 @@ def provision_collection_account(
             # Serialize provisioning before there is a collection-account row to lock.
             session.execute(select(User.id).where(User.id == user.id).with_for_update()).one()
 
-        verification = kyc_service.assert_kyc_approved(
+        kyc_service.assert_kyc_approved(
             session,
             user,
             action="provision_collection_account",
@@ -85,11 +86,6 @@ def provision_collection_account(
                 return _to_response(existing), False
             return _provision_simulated(session, existing, payment_provider, user, ip_address)
 
-        # Use the approved verification and decrypt only for the provider call.
-        identity = (
-            verification.id_type,
-            decrypt_pii(verification.identifier_encrypted, pii_encryption_key),
-        )
         profile = session.scalars(select(UserProfile).where(UserProfile.user_id == user.id)).first()
         phone = profile.phone if profile is not None else None
         if existing is not None:
@@ -142,7 +138,6 @@ def provision_collection_account(
             last_name=last_name,
             phone=phone,
             account_reference=f"paysplit-salary-{account_id.hex}",
-            identity=identity,
         )
     except PaymentProviderError as exc:
         uncertain = exc.code == "PROVISIONING_OUTCOME_UNKNOWN"
@@ -297,6 +292,23 @@ def _provision_simulated(
     raise ServiceUnavailableError(
         code="SIMULATOR_ACCOUNT_UNAVAILABLE",
         message="Could not assign a simulated account number. Try again.",
+    )
+
+
+def get_salary_balance(session: Session, *, user: User) -> SalaryBalanceResponse:
+    """Return the authenticated user's ledger-backed salary balance or raise 404."""
+    acct = session.scalars(
+        select(CollectionAccount).where(CollectionAccount.user_id == user.id)
+    ).first()
+    if acct is None:
+        raise NotFoundError(
+            code="COLLECTION_ACCOUNT_NOT_FOUND",
+            message="No salary collection account has been provisioned.",
+        )
+    return SalaryBalanceResponse(
+        ledger_account_id=acct.ledger_account_id,
+        currency=acct.currency,
+        balance_kobo=ledger_service.get_account_balance(session, acct.ledger_account_id),
     )
 
 

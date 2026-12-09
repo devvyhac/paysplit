@@ -1,0 +1,494 @@
+"""Unified transaction history, details, receipts and statements (FR-22, FR-23).
+
+Transactions are a read model over the authoritative records: confirmed salary payments,
+split execution items (wallet allocations and beneficiary transfers), beneficiary transfers,
+and wallet-to-salary movements. Skipped rules move no money and are not transactions.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import String, cast, func, literal, null, select, union_all
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Session
+
+from paysplit.common.errors import BadRequestError, ConflictError, NotFoundError
+from paysplit.modules.beneficiaries.models import Beneficiary
+from paysplit.modules.ledger.models import LedgerTransaction
+from paysplit.modules.salary.models import SalaryPayment
+from paysplit.modules.splits.models import (
+    BeneficiaryTransfer,
+    SplitExecution,
+    SplitExecutionItem,
+    TransferAttempt,
+    WalletSalaryRequest,
+)
+from paysplit.modules.transactions.pdf import render_text_pdf
+from paysplit.modules.wallets.models import Wallet
+
+TYPES = ("salary_received", "wallet_allocation", "beneficiary_transfer", "wallet_to_salary")
+STATUSES = ("pending", "processing", "success", "failed", "reversed")
+MAX_STATEMENT_ROWS = 10_000
+MAX_STATEMENT_DAYS = 366
+
+_KIND_BY_TYPE = {
+    "salary_received": "salary",
+    "wallet_allocation": "allocation",
+    "beneficiary_transfer": "transfer",
+    "wallet_to_salary": "walletmove",
+}
+_TYPE_BY_KIND = {v: k for k, v in _KIND_BY_TYPE.items()}
+_UNCERTAIN_NOTE = (
+    "This payment is awaiting confirmation from the payment provider. "
+    "It has not failed and will update automatically."
+)
+
+
+def _null_uuid() -> Any:
+    return cast(null(), PG_UUID(as_uuid=True))
+
+
+def _union(user_id: UUID) -> Any:
+    """One row per transaction with the columns needed for filtering, sorting and listing."""
+    salary = select(
+        literal("salary").label("kind"),
+        SalaryPayment.id.label("rid"),
+        literal("salary_received").label("type"),
+        SalaryPayment.provider_reference.label("reference"),
+        literal("success").label("status"),
+        SalaryPayment.amount_kobo.label("amount_kobo"),
+        SalaryPayment.paid_at.label("occurred_at"),
+        _null_uuid().label("wallet_id"),
+        _null_uuid().label("beneficiary_id"),
+        literal("").label("search_name"),
+    ).where(SalaryPayment.user_id == user_id, SalaryPayment.status == "credited")
+
+    item_base = (
+        select(
+            SplitExecutionItem.id.label("rid"),
+            SplitExecutionItem.allocated_kobo.label("amount_kobo"),
+        )
+        .join(SplitExecution, SplitExecution.id == SplitExecutionItem.execution_id)
+        .where(SplitExecution.user_id == user_id, SplitExecutionItem.status != "skipped")
+    )
+    allocation = (
+        item_base.add_columns(
+            literal("allocation").label("kind"),
+            literal("wallet_allocation").label("type"),
+            (literal("wallet_alloc:") + cast(SplitExecutionItem.id, String)).label("reference"),
+            SplitExecutionItem.status.label("status"),
+            SplitExecutionItem.created_at.label("occurred_at"),
+            SplitExecutionItem.destination_id.label("wallet_id"),
+            _null_uuid().label("beneficiary_id"),
+            func.coalesce(Wallet.name, "").label("search_name"),
+        )
+        .outerjoin(Wallet, Wallet.id == SplitExecutionItem.destination_id)
+        .where(SplitExecutionItem.destination_type == "wallet")
+    )
+    transfer = (
+        item_base.add_columns(
+            literal("transfer").label("kind"),
+            literal("beneficiary_transfer").label("type"),
+            func.coalesce(
+                BeneficiaryTransfer.reference,
+                literal("transfer:") + cast(SplitExecutionItem.id, String),
+            ).label("reference"),
+            func.coalesce(BeneficiaryTransfer.status, SplitExecutionItem.status).label("status"),
+            func.coalesce(BeneficiaryTransfer.reserved_at, SplitExecutionItem.created_at).label(
+                "occurred_at"
+            ),
+            _null_uuid().label("wallet_id"),
+            SplitExecutionItem.destination_id.label("beneficiary_id"),
+            func.coalesce(Beneficiary.name, "").label("search_name"),
+        )
+        .outerjoin(
+            BeneficiaryTransfer, BeneficiaryTransfer.execution_item_id == SplitExecutionItem.id
+        )
+        .outerjoin(Beneficiary, Beneficiary.id == SplitExecutionItem.destination_id)
+        .where(SplitExecutionItem.destination_type == "beneficiary")
+    )
+    move = (
+        select(
+            literal("walletmove").label("kind"),
+            WalletSalaryRequest.id.label("rid"),
+            literal("wallet_to_salary").label("type"),
+            LedgerTransaction.reference.label("reference"),
+            literal("success").label("status"),
+            WalletSalaryRequest.amount_kobo.label("amount_kobo"),
+            LedgerTransaction.created_at.label("occurred_at"),
+            WalletSalaryRequest.wallet_id.label("wallet_id"),
+            _null_uuid().label("beneficiary_id"),
+            func.coalesce(Wallet.name, "").label("search_name"),
+        )
+        .join(LedgerTransaction, LedgerTransaction.id == WalletSalaryRequest.ledger_transaction_id)
+        .outerjoin(Wallet, Wallet.id == WalletSalaryRequest.wallet_id)
+        .where(WalletSalaryRequest.user_id == user_id)
+    )
+    # Column order must match across the union: normalise by selecting from a labelled subquery.
+    parts = [
+        select(
+            s.c.kind,
+            s.c.rid,
+            s.c.type,
+            s.c.reference,
+            s.c.status,
+            s.c.amount_kobo,
+            s.c.occurred_at,
+            s.c.wallet_id,
+            s.c.beneficiary_id,
+            s.c.search_name,
+        )  # fmt: skip
+        for s in (salary.subquery(), allocation.subquery(), transfer.subquery(), move.subquery())
+    ]
+    return union_all(*parts).subquery("transactions")
+
+
+def _filtered(
+    user_id: UUID,
+    *,
+    types: list[str] | None,
+    statuses: list[str] | None,
+    wallet_id: UUID | None,
+    beneficiary_id: UUID | None,
+    date_from: date | None,
+    date_to: date | None,
+    q: str | None,
+) -> tuple[Any, Any]:
+    union = _union(user_id)
+    query = select(union)
+    if types:
+        query = query.where(union.c.type.in_(types))
+    if statuses:
+        query = query.where(union.c.status.in_(statuses))
+    if wallet_id:
+        query = query.where(union.c.wallet_id == wallet_id)
+    if beneficiary_id:
+        query = query.where(union.c.beneficiary_id == beneficiary_id)
+    if date_from:
+        query = query.where(union.c.occurred_at >= datetime.combine(date_from, time.min, UTC))
+    if date_to:
+        query = query.where(
+            union.c.occurred_at < datetime.combine(date_to + timedelta(days=1), time.min, UTC)
+        )
+    if q:
+        needle = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        query = query.where(
+            union.c.reference.ilike(needle, escape="\\")
+            | union.c.search_name.ilike(needle, escape="\\")
+            | union.c.type.ilike(needle, escape="\\")
+        )
+    return union, query
+
+
+def _names(session: Session, rows: Sequence[Any]) -> dict[tuple[str, UUID], dict[str, Any]]:
+    """Display data from immutable snapshots, so history survives destination edits."""
+    item_ids = [r.rid for r in rows if r.kind in ("allocation", "transfer")]
+    out: dict[tuple[str, UUID], dict[str, Any]] = {}
+    if item_ids:
+        for item in session.scalars(
+            select(SplitExecutionItem).where(SplitExecutionItem.id.in_(item_ids))
+        ):
+            out[("item", item.id)] = item.destination_snapshot
+    wallet_ids = [r.rid for r in rows if r.kind == "walletmove"]
+    if wallet_ids:
+        for req, name in session.execute(
+            select(WalletSalaryRequest.id, Wallet.name)
+            .join(Wallet, Wallet.id == WalletSalaryRequest.wallet_id)
+            .where(WalletSalaryRequest.id.in_(wallet_ids))
+        ):
+            out[("walletmove", req)] = {"name": name}
+    return out
+
+
+def _describe(row: Any, name: str) -> tuple[str, str, str]:
+    """Return (description, source, destination) for a transaction row."""
+    if row.kind == "salary":
+        return "Salary received", "Employer payment", "Salary account"
+    if row.kind == "allocation":
+        return f"Allocation to {name}", "Salary account", name
+    if row.kind == "transfer":
+        return f"Transfer to {name}", "Salary account", name
+    return f"Moved from {name} to salary account", name, "Salary account"
+
+
+def _summary(row: Any, names: dict[tuple[str, UUID], dict[str, Any]]) -> dict[str, Any]:
+    key = ("item" if row.kind in ("allocation", "transfer") else row.kind, row.rid)
+    name = str(names.get(key, {}).get("name") or "destination")
+    description, source, destination = _describe(row, name)
+    return {
+        "id": f"{row.kind}-{row.rid}",
+        "type": row.type,
+        "reference": row.reference,
+        "description": description,
+        "source": source,
+        "destination": destination,
+        "status": row.status,
+        "amount_kobo": row.amount_kobo,
+        "currency": "NGN",
+        "occurred_at": row.occurred_at,
+        "wallet_id": row.wallet_id,
+        "beneficiary_id": row.beneficiary_id,
+        "receipt_available": row.status == "success",
+    }
+
+
+def list_transactions(
+    session: Session,
+    *,
+    user_id: UUID,
+    types: list[str] | None = None,
+    statuses: list[str] | None = None,
+    wallet_id: UUID | None = None,
+    beneficiary_id: UUID | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    q: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> dict[str, Any]:
+    _check_range(date_from, date_to)
+    union, query = _filtered(
+        user_id,
+        types=types,
+        statuses=statuses,
+        wallet_id=wallet_id,
+        beneficiary_id=beneficiary_id,
+        date_from=date_from,
+        date_to=date_to,
+        q=q,
+    )
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.execute(
+        query.order_by(union.c.occurred_at.desc(), union.c.rid).limit(limit).offset(offset)
+    ).all()
+    names = _names(session, rows)
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": [_summary(r, names) for r in rows],
+    }
+
+
+def _check_range(date_from: date | None, date_to: date | None) -> None:
+    if date_from and date_to and date_from > date_to:
+        raise BadRequestError(code="INVALID_DATE_RANGE", message="from must not be after to.")
+
+
+def _parse_id(transaction_id: str) -> tuple[str, UUID]:
+    kind, _, raw = transaction_id.partition("-")
+    try:
+        if kind not in _TYPE_BY_KIND:
+            raise ValueError
+        return kind, UUID(raw)
+    except ValueError:
+        raise NotFoundError(
+            code="TRANSACTION_NOT_FOUND", message="Transaction not found."
+        ) from None
+
+
+def get_transaction(session: Session, *, user_id: UUID, transaction_id: str) -> dict[str, Any]:
+    """Full detail for one of the caller's transactions; other users' ids return 404."""
+    kind, rid = _parse_id(transaction_id)
+    union = _union(user_id)
+    row = session.execute(select(union).where(union.c.kind == kind, union.c.rid == rid)).first()
+    if row is None:
+        raise NotFoundError(code="TRANSACTION_NOT_FOUND", message="Transaction not found.")
+    detail = _summary(row, _names(session, [row]))
+    detail.update(
+        provider_reference=None,
+        execution_id=None,
+        rule=None,
+        fees_kobo=0,
+        failure_reason=None,
+        status_note=None,
+        destination_account=None,
+    )
+    if kind in ("allocation", "transfer"):
+        item = session.get(SplitExecutionItem, rid)
+        assert item is not None
+        detail["execution_id"] = item.execution_id
+        detail["rule"] = {"id": item.rule_id, **item.rule_snapshot}
+    if kind == "salary":
+        payment = session.get(SalaryPayment, rid)
+        assert payment is not None
+        detail["provider_reference"] = payment.provider_reference
+    if kind == "transfer":
+        _transfer_detail(session, detail, rid)
+    if row.status in ("pending", "processing"):
+        detail["status_note"] = _UNCERTAIN_NOTE
+    detail["receipt_available"] = row.status == "success"
+    return detail
+
+
+def _transfer_detail(session: Session, detail: dict[str, Any], item_id: UUID) -> None:
+    transfer = session.scalar(
+        select(BeneficiaryTransfer).where(BeneficiaryTransfer.execution_item_id == item_id)
+    )
+    if transfer is None:
+        return
+    detail["provider_reference"] = transfer.provider_transfer_id
+    # No fee schedule is approved for v1, so fees_kobo stays 0 until transfer_fee postings exist.
+    beneficiary = session.scalar(
+        select(Beneficiary).where(Beneficiary.id == detail["beneficiary_id"])
+    )
+    if beneficiary is not None:
+        detail["destination_account"] = {
+            "bank_name": beneficiary.bank_name,
+            "account_name": beneficiary.account_name,
+            "account_last4": beneficiary.account_last4,
+        }
+    if transfer.status in ("failed", "reversed"):
+        attempt = session.scalar(
+            select(TransferAttempt)
+            .where(TransferAttempt.transfer_id == transfer.id, TransferAttempt.outcome == "failed")
+            .order_by(TransferAttempt.created_at.desc())
+            .limit(1)
+        )
+        detail["failure_reason"] = (attempt.detail if attempt else None) or (
+            "The transfer could not be completed. The amount was returned to your salary account."
+            if transfer.status == "reversed"
+            else "The transfer could not be completed."
+        )
+
+
+def _fmt_naira(kobo: int) -> str:
+    return f"NGN {kobo // 100:,}.{kobo % 100:02d}"
+
+
+def _fmt_dt(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def receipt_pdf(session: Session, *, user_id: UUID, transaction_id: str) -> tuple[bytes, str]:
+    """Render a receipt from the authoritative record; only successful transactions have one."""
+    detail = get_transaction(session, user_id=user_id, transaction_id=transaction_id)
+    if detail["status"] != "success":
+        raise ConflictError(
+            code="RECEIPT_NOT_AVAILABLE",
+            message="A receipt is only available for successful transactions.",
+        )
+    lines = [
+        f"Transaction reference: {detail['reference']}",
+        f"Type: {detail['type'].replace('_', ' ')}",
+        f"Description: {detail['description']}",
+        f"Amount: {_fmt_naira(detail['amount_kobo'])}",
+        f"Status: {detail['status']}",
+        f"Date: {_fmt_dt(detail['occurred_at'])}",
+        f"From: {detail['source']}",
+        f"To: {detail['destination']}",
+    ]
+    account = detail["destination_account"]
+    if account:
+        lines.append(
+            f"Beneficiary account: {account['account_name']}, {account['bank_name']}, "
+            f"****{account['account_last4']}"
+        )
+    if detail["provider_reference"]:
+        lines.append(f"Provider reference: {detail['provider_reference']}")
+    lines.append(f"Fees: {_fmt_naira(detail['fees_kobo'])}")
+    return render_text_pdf("PaySplit Receipt", lines), f"receipt-{detail['reference']}.pdf"
+
+
+def _statement_rows(
+    session: Session, *, user_id: UUID, date_from: date, date_to: date
+) -> list[dict[str, Any]]:
+    _check_range(date_from, date_to)
+    if (date_to - date_from).days >= MAX_STATEMENT_DAYS:
+        raise BadRequestError(
+            code="STATEMENT_PERIOD_TOO_LARGE",
+            message=f"Statements cover at most {MAX_STATEMENT_DAYS} days.",
+        )
+    union, query = _filtered(
+        user_id, types=None, statuses=None, wallet_id=None, beneficiary_id=None,
+        date_from=date_from, date_to=date_to, q=None,
+    )  # fmt: skip
+    rows = session.execute(
+        query.order_by(union.c.occurred_at.asc(), union.c.rid).limit(MAX_STATEMENT_ROWS + 1)
+    ).all()
+    if len(rows) > MAX_STATEMENT_ROWS:
+        raise BadRequestError(
+            code="STATEMENT_PERIOD_TOO_LARGE", message="Select a shorter statement period."
+        )
+    names = _names(session, rows)
+    return [_summary(r, names) for r in rows]
+
+
+def statement_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Totals over successful rows only, so they reconcile with the listed records."""
+
+    def total(kind: str) -> int:
+        return sum(r["amount_kobo"] for r in rows if r["type"] == kind and r["status"] == "success")
+
+    return {
+        "salary_received_kobo": total("salary_received"),
+        "wallet_allocations_kobo": total("wallet_allocation"),
+        "beneficiary_transfers_kobo": total("beneficiary_transfer"),
+        "wallet_to_salary_kobo": total("wallet_to_salary"),
+        "pending_kobo": sum(
+            r["amount_kobo"] for r in rows if r["status"] in ("pending", "processing")
+        ),
+        "transaction_count": len(rows),
+    }
+
+
+def _csv_cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    # Neutralise spreadsheet formula injection from user-controlled names.
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def statement_csv(
+    session: Session, *, user_id: UUID, date_from: date, date_to: date
+) -> tuple[bytes, str]:
+    rows = _statement_rows(session, user_id=user_id, date_from=date_from, date_to=date_to)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(
+        ["date", "reference", "type", "description", "source", "destination", "status",
+         "amount_kobo", "amount_ngn", "currency"]
+    )  # fmt: skip
+    for r in rows:
+        writer.writerow(
+            [
+                _fmt_dt(r["occurred_at"]),
+                *(_csv_cell(r[k]) for k in ("reference", "type", "description", "source",
+                                              "destination", "status")),
+                r["amount_kobo"],
+                f"{r['amount_kobo'] // 100}.{r['amount_kobo'] % 100:02d}",
+                r["currency"],
+            ]
+        )  # fmt: skip
+    writer.writerow([])
+    for key, value in statement_totals(rows).items():
+        writer.writerow([f"# total_{key}", value])
+    return buffer.getvalue().encode("utf-8"), f"statement-{date_from}-to-{date_to}.csv"
+
+
+def statement_pdf(
+    session: Session, *, user_id: UUID, date_from: date, date_to: date
+) -> tuple[bytes, str]:
+    rows = _statement_rows(session, user_id=user_id, date_from=date_from, date_to=date_to)
+    totals = statement_totals(rows)
+    lines = [f"Period: {date_from} to {date_to}", f"Transactions: {totals['transaction_count']}"]
+    lines += [
+        f"Salary received: {_fmt_naira(totals['salary_received_kobo'])}",
+        f"Allocated to wallets: {_fmt_naira(totals['wallet_allocations_kobo'])}",
+        f"Sent to beneficiaries: {_fmt_naira(totals['beneficiary_transfers_kobo'])}",
+        f"Moved back to salary account: {_fmt_naira(totals['wallet_to_salary_kobo'])}",
+        f"Pending: {_fmt_naira(totals['pending_kobo'])}",
+        "Totals count successful transactions only.",
+        "",
+    ]
+    for r in rows:
+        lines.append(
+            f"{_fmt_dt(r['occurred_at'])} | {r['description'][:40]} | {r['status']} | "
+            f"{_fmt_naira(r['amount_kobo'])} | {r['reference'][:36]}"
+        )
+    return render_text_pdf("PaySplit Statement", lines), f"statement-{date_from}-to-{date_to}.pdf"

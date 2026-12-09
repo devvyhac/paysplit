@@ -78,7 +78,7 @@ def reserve_beneficiary(
         execution_item_id=item.id,
         user_id=execution.user_id,
         reference=reference,
-        provider="simulator" if execution.funding_provenance == "simulated" else "flutterwave",
+        provider="simulator" if execution.funding_provenance == "simulated" else "paystack",
         provider_environment=get_settings().APP_ENV,
         funding_provenance=execution.funding_provenance,
         routing_snapshot_encrypted=encrypt_pii(
@@ -250,6 +250,7 @@ def apply_outcome(
             transfer.release_transaction_id = posting.id
         transfer.status = outcome
         item.status = "reversed" if outcome == "reversed" else "failed"
+    session.flush()  # sessions run with autoflush=False; persist item status before re-reading
     statuses = list(
         session.scalars(
             select(SplitExecutionItem.status).where(SplitExecutionItem.execution_id == execution.id)

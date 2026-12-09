@@ -98,9 +98,9 @@ async def receive_payment_webhook(
     request: Request,
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Authenticate Flutterwave callbacks, verify transactions, and process salary pay-in."""
+    """Authenticate Paystack callbacks, verify transactions, and process salary pay-in."""
     raw_body = await request.body()
-    signature = request.headers.get("verif-hash")
+    signature = request.headers.get("x-paystack-signature")
 
     payment_provider: PaymentProvider | None = getattr(request.app.state, "payment_provider", None)
     if payment_provider is None:
@@ -110,7 +110,7 @@ async def receive_payment_webhook(
         )
 
     if not payment_provider.verify_webhook_signature(raw_body=raw_body, signature=signature):
-        logger.warning("Rejected payment webhook with invalid secret hash")
+        logger.warning("Rejected payment webhook with invalid signature")
         raise UnauthorizedError(
             code="INVALID_WEBHOOK_SIGNATURE",
             message="Invalid webhook signature.",
@@ -140,7 +140,7 @@ async def receive_payment_webhook(
     # A funding database consumes only its own provenance class. Simulator funding
     # never shares a payout queue with provider-verified salary credits.
     simulated = event.provider == "simulator" or (
-        event.provider == "flutterwave" and event.provider_reference.startswith("flutterwave:sim_")
+        event.provider == "paystack" and event.provider_reference.startswith("paystack:sim_")
     )
     expected_mode = request.app.state.settings.PAYOUT_FUNDING_MODE
     if (expected_mode == "simulator") != simulated:
@@ -176,7 +176,7 @@ async def receive_transfer_webhook(
             message="Transfer callback provider is not configured.",
         )
     if not provider.verify_webhook_signature(
-        raw_body=raw_body, signature=request.headers.get("verif-hash")
+        raw_body=raw_body, signature=request.headers.get("x-paystack-signature")
     ):
         raise UnauthorizedError(
             code="INVALID_WEBHOOK_SIGNATURE", message="Invalid webhook signature."
