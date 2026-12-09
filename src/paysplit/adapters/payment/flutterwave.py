@@ -250,6 +250,13 @@ class FlutterwavePaymentAdapter:
             prefix = "Please make a bank transfer to "
             if note.startswith(prefix):
                 account_name = note.removeprefix(prefix).strip()
+        if (
+            not account_name
+            and self._secret_key.startswith("FLWSECK_TEST-")
+            and str(data.get("account_status", "")).lower() == "active"
+        ):
+            # Test mode can return only a mock note for an active account.
+            account_name = name
         if not account_name:
             raise self._invalid_account_response()
 

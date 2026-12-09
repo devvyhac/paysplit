@@ -65,6 +65,35 @@ def test_creates_permanent_account_with_verified_identity(id_type):
     assert account.account_name == "Ada Okafor"
 
 
+def test_active_sandbox_account_uses_requested_name_when_response_has_only_mock_note():
+    def handler(request):
+        assert json.loads(request.content)["narration"] == "Ada Okafor"
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "data": {
+                    "account_number": "0123456789",
+                    "account_status": "active",
+                    "bank_name": "Sandbox Bank",
+                    "order_ref": "URF_mock",
+                    "note": "Mock note",
+                    "expiry_date": "N/A",
+                },
+            },
+        )
+
+    account = _make_adapter(handler).create_virtual_account(
+        user_id="user",
+        email="ada@example.com",
+        first_name="Ada",
+        last_name="Okafor",
+        account_reference="paysplit-salary-fixture",
+        identity=("bvn", "12345678901"),
+    )
+    assert account.account_name == "Ada Okafor"
+
+
 def test_ambiguous_create_failure_requires_reconciliation():
     def handler(request):
         raise httpx.ReadTimeout("timeout", request=request)

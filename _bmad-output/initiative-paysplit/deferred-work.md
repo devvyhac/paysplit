@@ -5,8 +5,8 @@
   evidence: Chromium verified that the delayed response cannot restore the session and FastAPI rejects the rotated successor. Deterministic tests cover queued requests and a newer sign-in. See [frontend Story 3](../epic-frontend-backend-integration/tickets/story-connect-salary-account.md#shared-sign-out-and-refresh-follow-up).
 - source_plan: `_bmad-output/epic-frontend-backend-integration/tickets/story-connect-salary-account-plan.md`
   summary: Verify live Flutterwave static virtual account provisioning.
-  status: blocked
-  evidence: Requires a Flutterwave v3 merchant test key and compatible sandbox identity. The previous provider rejected merchant DVA access. See [frontend Story 3](../epic-frontend-backend-integration/tickets/story-connect-salary-account.md#flutterwave-sandbox-verification).
+  status: resolved
+  evidence: Real Flutterwave Test Mode creation passed in Chromium with HTTP 201, the same account after reload, and HTTP 200 on repeat with one provider assignment for the test user. See [frontend Story 3](../epic-frontend-backend-integration/tickets/story-connect-salary-account.md#flutterwave-sandbox-verification).
 - source_plan: `_bmad-output/epic-frontend-backend-integration/tickets/story-verify-ledger-backed-balance.md`
   summary: Verify that the dashboard reflects a confirmed salary pay-in exactly once.
   status: blocked
