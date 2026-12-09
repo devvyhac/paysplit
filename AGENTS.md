@@ -26,3 +26,7 @@ Integration tests wipe every table and are very slow against the remote Neon dat
 
 - The fixtures create the schema from the models (`Base.metadata.create_all`) when the database is empty, so no Alembic run is needed for tests. If a test database already has tables from an older run, drop and recreate it (`dropdb`/`createdb`) so new tables exist.
 - Run only the tests relevant to your change (`-k` or a file path) while iterating; run the whole suite once at the end.
+
+## Resuming work: read the roadmap first
+
+At the start of a session about building or continuing PaySplit, read [the roadmap](_bmad-output/initiative-paysplit/roadmap.md): remaining steps, their status and the last session's notes. Before ending the session, update the step's tasks and status and add a Session log entry. A question that changes nothing needs no entry.
