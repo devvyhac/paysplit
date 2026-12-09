@@ -24,6 +24,7 @@ verification through Didit, and transactional email through Brevo.
 - [Quick start](#quick-start)
 - [Configuration](#configuration)
 - [Running in the sandbox](#running-in-the-sandbox)
+- [Admin accounts](#admin-accounts)
 - [API overview](#api-overview)
 - [Testing and code quality](#testing-and-code-quality)
 - [Project layout](#project-layout)
@@ -189,11 +190,24 @@ With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
    (`POST /api/v1/admin/simulated-pay-ins`).
 6. Preview and run the split (`POST /api/v1/splits/preview`, then `/run-now`).
 
-There is no admin signup. Promote an existing user in the database:
+There is no admin signup. See [Admin accounts](#admin-accounts).
 
-```sql
-UPDATE users SET role = 'admin' WHERE email = 'you@example.com';
+## Admin accounts
+
+The admin role is granted only from the command line, never through the API:
+
+```bash
+uv run python -m paysplit.admin you@example.com
 ```
+
+- For a new email address it asks for a first name, last name and password (typed twice, not
+  shown), then creates a verified admin. The registration password rules apply.
+- For an existing account it promotes the user and leaves the password unchanged. It refuses
+  accounts that are suspended, disabled or have not verified their email address.
+
+It writes to `DATABASE_URL` (from the environment, else `.env`) and prints the database name and
+host first, so check that line. The other required settings must be present, as for the API. Each
+change is recorded in `audit_logs`.
 
 ## API overview
 
