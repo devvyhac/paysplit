@@ -26,7 +26,6 @@ _bmad/
 _bmad-output/
 docs/
 skills-lock.json
-uv.lock
 
 
 # Frontend is kept out of the GitHub repo

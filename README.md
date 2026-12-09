@@ -1,6 +1,245 @@
 # PaySplit
 
+PaySplit is a salary-splitting backend for Nigerian users. Salary lands in a dedicated virtual
+bank account. PaySplit then divides it, according to priority-ordered rules, between internal
+savings wallets and external bank beneficiaries, with every movement recorded in a
+double-entry ledger.
+
+Built with FastAPI, SQLAlchemy 2 and PostgreSQL. Payments run through Paystack, identity
+verification through Didit, and transactional email through Brevo.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Running in the sandbox](#running-in-the-sandbox)
+- [API overview](#api-overview)
+- [Testing and code quality](#testing-and-code-quality)
+- [Project layout](#project-layout)
+- [Security notes](#security-notes)
+- [Paystack webhook forwarder](#paystack-webhook-forwarder-optional)
+
+## How it works
+
+1. A user registers, verifies their email and completes KYC (BVN or NIN).
+2. The user provisions a **salary account**, a dedicated virtual account (NUBAN) backed by a
+   ledger account.
+3. Salary arrives at that account. A Paystack webhook (or the admin simulator in development)
+   credits the ledger.
+4. The user defines **split rules**, each with a priority, a destination (a wallet or a
+   beneficiary) and an amount (a fixed sum or a percentage of the salary).
+5. A **split** previews the plan, then runs it once per salary payment. Wallet allocations
+   move money inside the ledger. Beneficiary payouts become bank transfers that the worker
+   dispatches and reconciles.
+6. Every step appears in the transaction history, with PDF receipts and CSV or PDF statements.
+
+All amounts are integers in **kobo**. Percentages are stored as basis points (10000 = 100%).
+
+## Features
+
+| Area | What it does |
+| --- | --- |
+| Auth | Registration, email verification, login, refresh-token rotation with family revocation, password reset |
+| Profile and KYC | Country and phone (stored as E.164), expected payday, BVN/NIN verification with liveness check |
+| Salary account | Dedicated virtual account per user, ledger-backed balance, idempotent pay-in handling |
+| Wallets | Purpose-based savings wallets with optional targets, archive guards, move-back-to-salary |
+| Beneficiaries | Bank list, account-name resolution, encrypted full account numbers, masked responses |
+| Split rules | Priority ordering, fixed or percentage amounts, draft, active and paused lifecycle |
+| Splits | Advisory preview, confirmed run with idempotency key, per-rule outcomes, run history |
+| Transfers | Outbox-driven dispatch, status reconciliation, transfer webhooks |
+| Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
+| Operations | Audit log, rate limiting, health probes, admin pay-in simulator |
+
+## Requirements
+
+- Python 3.12 or newer
+- [uv](https://docs.astral.sh/uv/) for dependency management
+- PostgreSQL 16 (Docker Compose file included)
+
+## Quick start
+
+```bash
+# 1. Install dependencies from the lockfile
+uv sync
+
+# 2. Start PostgreSQL
+docker compose up -d postgres
+
+# 3. Create your environment file
+cp .env.example .env
+```
+
+Open `.env` and set the values that have no usable default:
+
+```bash
+# JWT signing secret (32+ bytes)
+python -c "import secrets; print(secrets.token_hex(32))"
+
+# PII encryption key (a Fernet key)
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Put those in `JWT_SECRET` and `PII_ENCRYPTION_KEY`, and set `BREVO_API_KEY` to any non-empty
+value if you are not sending real email yet. Then:
+
+```bash
+# 4. Apply database migrations
+uv run alembic upgrade head
+
+# 5. Start the API (port 8000)
+uv run uvicorn paysplit.main:create_app --factory --reload --port 8000
+```
+
+Check it is running:
+
+```bash
+curl localhost:8000/health/live
+```
+
+Interactive API documentation is served at <http://localhost:8000/docs>.
+
+By default an embedded worker runs inside the API process. It sends email, dispatches
+transfers and reconciles their status. Set `RUN_EMBEDDED_WORKER=false` to run without it.
+
+## Configuration
+
+All settings are environment variables, read from `.env`. `.env.example` lists every one.
+The ones you will touch most:
+
+| Variable | Purpose |
+| --- | --- |
+| `APP_ENV` | `development`, `test` or `production`. Production disables every simulator |
+| `DATABASE_URL` | Runtime database URL (`postgresql+psycopg://...`) |
+| `DIRECT_DATABASE_URL` | Used by Alembic when set. Use this for a non-pooled connection |
+| `JWT_SECRET` | Signs access tokens. At least 32 bytes |
+| `PII_ENCRYPTION_KEY` | Fernet key that encrypts bank account numbers at rest |
+| `CORS_ORIGINS` | JSON list of allowed browser origins |
+| `FRONTEND_BASE_URL` | Base URL used in links inside emails (verification, password reset) |
+| `BREVO_API_KEY`, `EMAIL_FROM` | Transactional email |
+| `DIDIT_*` | KYC provider credentials |
+| `PAYMENT_PROVIDER` | `auto`, `simulator` or `paystack` |
+| `PAYOUT_FUNDING_MODE` | `simulator` or `verified_funds` (see below) |
+| `PAYSTACK_SECRET_KEY` | Paystack secret key (`sk_test_...` for the sandbox) |
+| `RUN_EMBEDDED_WORKER` | Run the background worker inside the API process |
+
+### Payment provider and funding mode
+
+| `PAYMENT_PROVIDER` | Behavior |
+| --- | --- |
+| `auto` | Simulated payments in development and test, Paystack in production |
+| `simulator` | Always simulated. Rejected in production |
+| `paystack` | Always Paystack |
+
+`PAYOUT_FUNDING_MODE` decides which salary payments can be split:
+
+- `simulator`: pay-ins created through the admin simulator, and beneficiary payouts run through
+  the simulated adapter. Use this for local development and demos.
+- `verified_funds`: only pay-ins confirmed by Paystack, and it requires
+  `PAYMENT_PROVIDER=paystack`. Manual splits that send money to beneficiaries are refused in
+  this mode.
+
+The mode is recorded in the database, and the API refuses to start if `.env` disagrees with it.
+Keep a separate database per mode.
+
+## Running in the sandbox
+
+With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
+`PAYOUT_FUNDING_MODE=simulator`) you can exercise the whole flow without moving real money:
+
+1. Register and verify the email address.
+2. Start KYC and provision the salary account.
+3. Create a wallet and a beneficiary. With a Paystack test key in development, any 10-digit
+   account number is accepted, because test keys allow only a few live account lookups a day.
+4. Create split rules.
+5. As an admin, create a simulated pay-in for the user's virtual account
+   (`POST /api/v1/admin/simulated-pay-ins`).
+6. Preview and run the split (`POST /api/v1/splits/preview`, then `/run-now`).
+
+There is no admin signup. Promote an existing user in the database:
+
+```sql
+UPDATE users SET role = 'admin' WHERE email = 'you@example.com';
+```
+
+## API overview
+
+Everything is under `/api/v1`. Authenticated routes take `Authorization: Bearer <access token>`.
+Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable": false}}`.
+
+| Group | Routes |
+| --- | --- |
+| Auth | `POST /auth/register`, `/auth/verify-email`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `GET /auth/me` |
+| Profile | `GET`, `PATCH /me`, `PUT /me/profile` |
+| KYC | `POST /kyc/start`, `/kyc/submit-code`, `/kyc/liveness`, `GET /kyc/status` |
+| Salary account | `POST`, `GET /salary-account`, `GET /salary-account/balance` |
+| Wallets | `GET`, `POST /wallets`, `GET`, `PATCH`, `DELETE /wallets/{id}`, `POST /wallets/{id}/move-to-salary` |
+| Banks and beneficiaries | `GET /banks`, `POST /beneficiaries/resolve`, `GET`, `POST /beneficiaries`, `GET`, `PATCH`, `DELETE /beneficiaries/{id}` |
+| Rules | `GET`, `POST /rules`, `GET`, `PATCH`, `DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause`, `/resume` |
+| Splits | `POST /splits/preview`, `POST /splits/run-now`, `GET /splits`, `GET /splits/{id}` |
+| Transactions | `GET /transactions`, `/transactions/statement`, `/transactions/{id}`, `/transactions/{id}/receipt` |
+| Webhooks | `POST /webhooks/payments`, `/webhooks/transfers`, `/webhooks/kyc` (signature-verified) |
+| Admin | `/admin/simulated-pay-ins` (development only) |
+| Ops | `GET /health/live`, `GET /health/ready` |
+
+State-changing money routes (`run-now`, `move-to-salary`) require an `Idempotency-Key` header.
+Repeating a request with the same key never repeats the effect.
+
+## Testing and code quality
+
+Integration tests run against a real PostgreSQL database and refuse to run against a non-local
+host. Point `TEST_DATABASE_URL` at a throwaway database, for example
+`postgresql+psycopg://paysplit:paysplit@localhost:5432/paysplit_test`.
+
+```bash
+uv run alembic upgrade head          # against the test database
+uv run pytest tests/unit
+uv run pytest tests/integration tests/security
+uv run ruff check .
+uv run mypy src/paysplit/core
+```
+
+The same steps run in CI (`.github/workflows/ci.yml`).
+
+## Project layout
+
+```text
+src/paysplit/
+  main.py            Application factory, middleware, router wiring, worker startup
+  worker.py          Outbox worker: email, transfer dispatch, reconciliation
+  common/            Config, database, errors, security, rate limiting, pagination
+  core/              Pure domain logic: allocation engine and shared types
+  adapters/          payment (Paystack, simulator), verification (Didit), email (Brevo)
+  modules/           auth, users, kyc, collection_accounts, wallets, beneficiaries,
+                     rules, splits, salary, ledger, transactions, webhooks, audit
+alembic/             Database migrations
+tests/               unit, integration, security
+webhook_forwarder.py Optional Paystack webhook fan-out
+```
+
+Each module follows the same shape: `models.py`, `schemas.py`, `service.py` and `router.py`.
+Routers stay thin, services hold the business rules, and provider access goes through the
+ports in `adapters/`, so the simulator and the real providers are interchangeable.
+
+## Security notes
+
+- Passwords are hashed with Argon2. Access tokens are short-lived JWTs. Refresh tokens rotate,
+  and reuse revokes the whole token family.
+- Bank account numbers are encrypted at rest with `PII_ENCRYPTION_KEY`. API responses return
+  only a masked value and the last four digits. Losing or changing that key makes stored
+  account numbers unreadable.
+- Webhooks are verified by signature before any processing, and processed events are
+  deduplicated.
+- Money moves only through the ledger, in integer kobo, with idempotency keys on every
+  state-changing money route.
+- Login, registration, resend and password-reset routes are rate limited. The limiter is
+  in-memory and per instance.
+- Never commit `.env`. It is gitignored.
+
 ## Paystack webhook forwarder (optional)
+
 
 Paystack allows one test and one live webhook URL per business. If you run PaySplit
 together with another project that shares the same Paystack key, point that single URL at
