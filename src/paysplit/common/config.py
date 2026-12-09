@@ -6,7 +6,7 @@ from functools import lru_cache
 from typing import Literal
 
 from cryptography.fernet import Fernet
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -46,7 +46,8 @@ class Settings(BaseSettings):
     DIDIT_WORKFLOW_ID: str = ""
     DIDIT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
 
-    # Payments (Flutterwave)
+    # Payments
+    PAYMENT_PROVIDER: Literal["auto", "simulator", "flutterwave"] = "auto"
     FLUTTERWAVE_SECRET_KEY: str = ""
     FLUTTERWAVE_WEBHOOK_SECRET: str = ""
     FLUTTERWAVE_BASE_URL: str = "https://api.flutterwave.com/v3"
@@ -88,6 +89,16 @@ class Settings(BaseSettings):
         except Exception as exc:
             raise ValueError("PII_ENCRYPTION_KEY must be a valid Fernet key") from exc
         return value
+
+    @model_validator(mode="after")
+    def _reject_production_simulator(self) -> Settings:
+        if self.APP_ENV == "production" and self.PAYMENT_PROVIDER == "simulator":
+            raise ValueError("The payment simulator is unavailable in production")
+        return self
+
+    @property
+    def payment_simulator_enabled(self) -> bool:
+        return self.APP_ENV != "production" and self.PAYMENT_PROVIDER != "flutterwave"
 
     @property
     def alembic_database_url(self) -> str:

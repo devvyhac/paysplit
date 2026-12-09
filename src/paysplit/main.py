@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from paysplit.adapters.email.brevo import BrevoEmailProvider
 from paysplit.adapters.payment.flutterwave import FlutterwavePaymentAdapter
+from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
 from paysplit.adapters.verification.didit import DiditVerificationAdapter
 from paysplit.adapters.verification.router import VerificationRouter
 from paysplit.common.config import Settings, get_settings
@@ -28,6 +29,7 @@ from paysplit.modules.beneficiaries.router import banks_router, beneficiaries_ro
 from paysplit.modules.collection_accounts.router import router as collection_accounts_router
 from paysplit.modules.kyc.router import router as kyc_router
 from paysplit.modules.rules.router import router as rules_router
+from paysplit.modules.salary.simulator_router import router as simulated_pay_ins_router
 from paysplit.modules.users.router import router as users_router
 from paysplit.modules.wallets.router import router as wallets_router
 from paysplit.modules.webhooks.router import router as webhooks_router
@@ -59,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "max_poll_seconds": resolved_settings.WORKER_POLL_MAX_SECONDS,
                     "max_attempts": resolved_settings.WORKER_MAX_ATTEMPTS,
                     "stop_event": stop_event,
+                    "simulator_enabled": resolved_settings.payment_simulator_enabled,
                 },
                 name="paysplit-outbox-worker",
                 daemon=True,
@@ -89,14 +92,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout_seconds=resolved_settings.DIDIT_TIMEOUT_SECONDS,
     )
     app.state.verification_router = VerificationRouter({"NG": didit_adapter})
-    app.state.payment_provider = FlutterwavePaymentAdapter(
-        secret_key=resolved_settings.FLUTTERWAVE_SECRET_KEY,
-        webhook_secret=resolved_settings.FLUTTERWAVE_WEBHOOK_SECRET,
-        base_url=resolved_settings.FLUTTERWAVE_BASE_URL,
-        timeout_seconds=resolved_settings.FLUTTERWAVE_TIMEOUT_SECONDS,
-        virtual_account_bank_code=resolved_settings.FLUTTERWAVE_VIRTUAL_ACCOUNT_BANK_CODE,
-        app_env=resolved_settings.APP_ENV,
-    )
+    if resolved_settings.payment_simulator_enabled:
+        app.state.payment_provider = SimulatedPaymentAdapter()
+    else:
+        app.state.payment_provider = FlutterwavePaymentAdapter(
+            secret_key=resolved_settings.FLUTTERWAVE_SECRET_KEY,
+            webhook_secret=resolved_settings.FLUTTERWAVE_WEBHOOK_SECRET,
+            base_url=resolved_settings.FLUTTERWAVE_BASE_URL,
+            timeout_seconds=resolved_settings.FLUTTERWAVE_TIMEOUT_SECONDS,
+            virtual_account_bank_code=resolved_settings.FLUTTERWAVE_VIRTUAL_ACCOUNT_BANK_CODE,
+            app_env=resolved_settings.APP_ENV,
+        )
 
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
@@ -137,6 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(wallets_router, prefix="/api/v1")
     app.include_router(banks_router, prefix="/api/v1")
     app.include_router(beneficiaries_router, prefix="/api/v1")
+    app.include_router(simulated_pay_ins_router, prefix="/api/v1")
     app.include_router(webhooks_router, prefix="/api/v1")
 
     return app

@@ -7,7 +7,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from paysplit.adapters.payment.port import PaymentProvider, PaymentProviderError
-from paysplit.common.errors import AppError, ConflictError, NotFoundError
+from paysplit.adapters.payment.simulator import SIMULATOR_PROVIDER
+from paysplit.common.errors import AppError, ConflictError, NotFoundError, ServiceUnavailableError
 from paysplit.common.logging import scrub_string
 from paysplit.common.security import decrypt_pii
 from paysplit.core.ledger_rules import AccountType
@@ -50,6 +51,10 @@ def provision_collection_account(
     created=False maps to HTTP 200 when an active account already exists.
     """
     with session_factory() as session:
+        if payment_provider.provider_name == SIMULATOR_PROVIDER:
+            # Serialize provisioning before there is a collection-account row to lock.
+            session.execute(select(User.id).where(User.id == user.id).with_for_update()).one()
+
         verification = kyc_service.assert_kyc_approved(
             session,
             user,
@@ -72,6 +77,13 @@ def provision_collection_account(
                 code="PROVISIONING_IN_PROGRESS",
                 message="Salary collection account provisioning is already in progress.",
             )
+
+        if payment_provider.provider_name == SIMULATOR_PROVIDER:
+            if existing is not None and (
+                existing.account_number is not None or existing.provider_account_id is not None
+            ):
+                return _to_response(existing), False
+            return _provision_simulated(session, existing, payment_provider, user, ip_address)
 
         # Use the approved verification and decrypt only for the provider call.
         identity = (
@@ -230,6 +242,62 @@ def provision_collection_account(
             raise ConflictError(code="PROVISIONING_OUTCOME_UNKNOWN", message=message) from None
         session.refresh(acct_row)
         return _to_response(acct_row), True
+
+
+def _provision_simulated(
+    session: Session,
+    existing: CollectionAccount | None,
+    provider: PaymentProvider,
+    user: User,
+    ip_address: str | None,
+) -> tuple[SalaryAccountResponse, bool]:
+    account = existing
+    if account is None:
+        ledger = ledger_service.create_user_ledger_account(
+            session, user.id, AccountType.SALARY, currency="NGN"
+        )
+        account = CollectionAccount(user_id=user.id, ledger_account_id=ledger.id)
+    for _ in range(12):
+        result = provider.create_virtual_account(
+            user_id=str(user.id),
+            email=user.email,
+            first_name=user.first_name,
+            last_name=user.last_name,
+        )
+        try:
+            with session.begin_nested():
+                account.provider = result.provider
+                account.provider_account_id = result.provider_account_id
+                account.provider_customer_id = None
+                account.account_number = result.account_number
+                account.account_name = result.account_name
+                account.bank_name = result.bank_name
+                account.currency = result.currency
+                account.status = "active"
+                account.last_error = None
+                session.add(account)
+                session.flush()
+        except IntegrityError as exc:
+            constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint != "uq_collection_accounts_account_number":
+                raise
+            continue
+        audit_service.record(
+            session,
+            action="collection_account.provisioned",
+            actor_user_id=user.id,
+            actor_role=user.role,
+            target_type="collection_account",
+            target_id=str(account.id),
+            ip_address=ip_address,
+            metadata={"provider": result.provider, "account_last4": result.account_number[-4:]},
+        )
+        session.commit()
+        return _to_response(account), True
+    raise ServiceUnavailableError(
+        code="SIMULATOR_ACCOUNT_UNAVAILABLE",
+        message="Could not assign a simulated account number. Try again.",
+    )
 
 
 def get_collection_account(session: Session, *, user: User) -> SalaryAccountResponse:

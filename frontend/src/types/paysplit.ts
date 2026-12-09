@@ -7,6 +7,7 @@ export type NigerianIdType = 'BVN' | 'NIN';
 export type WalletColor = 'green' | 'red' | 'purple' | 'blue' | 'amber';
 
 export interface UserProfile {
+  role?: string;
   id: string;
   accountCode: string;
   firstName: string;

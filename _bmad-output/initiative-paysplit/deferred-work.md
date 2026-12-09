@@ -11,3 +11,9 @@
   summary: Verify that the dashboard reflects a confirmed salary pay-in exactly once.
   status: blocked
   evidence: Backend Story 5.1 still needs to ship the authenticated ledger balance read. See [frontend Story 4](../epic-frontend-backend-integration/tickets/story-verify-ledger-backed-balance.md#blocked-by-backend-story-51).
+- source_plan: none
+  summary: Simulate payouts and provide deterministic transfer failures, delays, timeouts, and verification results.
+  evidence: Pay-ins ship first. Add payout simulation alongside the beneficiary transfer lifecycle in story 4.2.
+- source_plan: `_bmad-output/initiative-paysplit/plan-simulated-virtual-accounts-admin-pay-ins.md`
+  summary: Resume live gateway acceptance when PaySplit adopts a real gateway.
+  evidence: The simulator and mocked adapter tests verify the test flow. Live account resolution is still open in the Wallets, Beneficiaries & Split Rules retrospective. Real disbursements require a separate ledger database without simulated credits.

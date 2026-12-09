@@ -5,6 +5,7 @@ import { Loader2 } from 'lucide-react';
 import { TopNavbar } from './components/layout/TopNavbar';
 import { AccountDetailsModal } from './components/modals/AccountDetailsModal';
 import { AppStateProvider, useAppState } from './context/AppStateContext';
+import { AdminSimulatedPayInsPage } from './pages/AdminSimulatedPayInsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { AuthPage } from './pages/AuthPage';
 import { BeneficiaryDetailPage } from './pages/BeneficiaryDetailPage';
@@ -50,6 +51,7 @@ const AppShell: React.FC = () => {
             if (mounted) {
               setAuth({
                 id: user.id,
+                role: user.role,
                 accountCode: '',
                 firstName: user.first_name,
                 lastName: user.last_name,
@@ -110,6 +112,8 @@ const AppShell: React.FC = () => {
     );
   }
 
+  const isAdmin = !state.isDemoSession && state.user.role === 'admin';
+
   return (
     <div className="min-h-screen bg-[#FBFDFF]">
       <TopNavbar onOpenAccountDetails={openAccountDetails} />
@@ -122,6 +126,10 @@ const AppShell: React.FC = () => {
           element={<DashboardPage onOpenAccountDetails={openAccountDetails} />}
         />
         <Route path="/kyc" element={<KycOnboardingPage />} />
+        <Route path="/admin/simulated-pay-ins" element={isAdmin
+          ? <AdminSimulatedPayInsPage />
+          : <div className="mx-auto max-w-3xl p-6" role="alert">Administrator privileges are required.</div>}
+        />
         <Route path="/transactions" element={<TransactionsPage />} />
         <Route path="/destinations" element={<DestinationsPage />} />
         <Route path="/destinations/wallet/:id" element={<WalletDetailPage />} />

@@ -43,7 +43,7 @@ def _create_user(
     email: str,
     kyc_approved: bool = True,
 ) -> User:
-    settings = make_test_settings()
+    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
     with session_factory() as session:
         user = User(
             email=email,
@@ -96,7 +96,7 @@ def _auth_headers(user: User, secret: str) -> dict[str, str]:
 def test_provision_and_get_salary_account_idempotent(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings()
+    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
     app = create_app(settings)
     fake_payment = FakePaymentProvider()
     app.state.payment_provider = fake_payment
@@ -142,7 +142,7 @@ def test_provision_and_get_salary_account_idempotent(
 def test_provision_rejected_for_unverified_kyc(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings()
+    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
     app = create_app(settings)
     fake_payment = FakePaymentProvider()
     app.state.payment_provider = fake_payment
@@ -164,7 +164,7 @@ def test_provision_rejected_for_unverified_kyc(
 def test_provision_failure_saves_failed_and_retries_cleanly(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings()
+    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
     app = create_app(settings)
     fake_payment = FakePaymentProvider(fail_on_create=True)
     app.state.payment_provider = fake_payment
@@ -197,7 +197,7 @@ def test_provision_failure_saves_failed_and_retries_cleanly(
 def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings()
+    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
     app = create_app(settings)
     fake_payment = FakePaymentProvider()
     app.state.payment_provider = fake_payment
@@ -312,7 +312,7 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
 def test_concurrent_five_thread_webhook_replay_single_credit(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings()
+    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
     app = create_app(settings)
     fake_payment = FakePaymentProvider()
     app.state.payment_provider = fake_payment
@@ -371,7 +371,7 @@ def test_concurrent_five_thread_webhook_replay_single_credit(
 def test_flutterwave_verified_transfers_credit_same_account_once_per_transaction(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings()
+    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
     app = create_app(settings)
     user = _create_user(pg_session_factory, email="flutterwave@example.com")
     headers = _auth_headers(user, settings.JWT_SECRET)
@@ -450,7 +450,7 @@ def test_flutterwave_verified_transfers_credit_same_account_once_per_transaction
 def test_flutterwave_timeout_stays_pending_without_second_assignment(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings()
+    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
     app = create_app(settings)
     user = _create_user(pg_session_factory, email="flutterwave-timeout@example.com")
     headers = _auth_headers(user, settings.JWT_SECRET)
@@ -482,7 +482,7 @@ def test_flutterwave_timeout_stays_pending_without_second_assignment(
 def test_duplicate_flutterwave_account_number_preserves_owner_and_blocks_retry(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    settings = make_test_settings()
+    settings = make_test_settings(PAYMENT_PROVIDER="flutterwave")
     app = create_app(settings)
     original_user = _create_user(pg_session_factory, email="original-owner@example.com")
     second_user = _create_user(pg_session_factory, email="duplicate-recipient@example.com")

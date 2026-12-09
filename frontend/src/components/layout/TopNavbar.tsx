@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bell, LogOut, RotateCcw, Search, Settings, ShieldCheck, WalletCards, X } from 'lucide-react';
 import { NavLink, useNavigate } from 'react-router-dom';
+import { adminSimulatedPayIns } from '../../api/adminSimulatedPayIns';
 import { useAppState } from '../../context/AppStateContext';
 
 interface TopNavbarProps {
@@ -15,12 +16,28 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onOpenAccountDetails }) =>
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
 
+  const adminId = !state.isDemoSession && state.user.role === 'admin' ? state.user.id : null;
+  const [simulatorAdminId, setSimulatorAdminId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!adminId) return;
+    const controller = new AbortController();
+    void adminSimulatedPayIns.customers(controller.signal).then(() => {
+      if (!controller.signal.aborted) setSimulatorAdminId(adminId);
+    }).catch(() => {
+      if (!controller.signal.aborted) setSimulatorAdminId(null);
+    });
+    return () => controller.abort();
+  }, [adminId]);
+
   const navItems = [
     { to: '/dashboard', label: 'Dashboard' },
     { to: '/transactions', label: 'Transactions' },
     { to: '/destinations', label: 'Destinations' },
     { to: '/split-rules', label: 'Split Rules' },
     { to: '/analytics', label: 'Analytics' },
+    ...(adminId && simulatorAdminId === adminId
+      ? [{ to: '/admin/simulated-pay-ins', label: 'Simulated Pay-ins' }]
+      : []),
   ];
 
   const initials = `${state.user.firstName?.[0] ?? 'P'}${state.user.lastName?.[0] ?? 'C'}`.toUpperCase();

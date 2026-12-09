@@ -32,6 +32,7 @@ logger = get_logger(__name__)
 JOB_TYPE_SEND_EMAIL = "send_email"
 JOB_TYPE_KYC_NOTIFICATION = "kyc_notification"
 JOB_TYPE_EXECUTE_SPLIT = "execute_split"
+JOB_TYPE_SIMULATED_PAY_IN = "simulated_pay_in"
 REGISTERED_JOB_TYPES: frozenset[str] = frozenset(
     {JOB_TYPE_SEND_EMAIL, JOB_TYPE_KYC_NOTIFICATION}
 )
@@ -364,17 +365,73 @@ def _process_kyc_notification_job(
             session.commit()
 
 
+def _process_due_simulated_pay_in(session: Session, *, max_attempts: int) -> bool:
+    from paysplit.modules.salary.models import SimulatedPayIn
+    from paysplit.modules.salary.simulator_service import deliver_pay_in
+
+    job = session.scalar(
+        select(Job)
+        .where(
+            Job.status == "pending",
+            Job.job_type == JOB_TYPE_SIMULATED_PAY_IN,
+            Job.run_at <= datetime.now(UTC),
+        )
+        .order_by(Job.run_at, Job.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    if job is None:
+        return False
+
+    reference = str(job.payload.get("reference", ""))
+    pay_in = session.get(SimulatedPayIn, reference, with_for_update=True)
+    job.attempts += 1
+    if pay_in is None:
+        job.status = "dead_letter"
+        job.last_error = "Simulated pay-in request not found"
+        session.commit()
+        return True
+
+    try:
+        # The job lock, salary credit and job completion share one transaction. A stopped
+        # process rolls them back together, leaving the job eligible for another worker.
+        with session.begin_nested():
+            outcome = deliver_pay_in(session, pay_in)
+            if outcome == "scheduled":
+                job.run_at = pay_in.scheduled_at
+            else:
+                job.status = "completed"
+                job.last_error = None
+    except Exception as exc:
+        logger.exception("Simulated pay-in delivery failed for %s", pay_in.reference)
+        job.last_error = scrub_string(f"{type(exc).__name__}: {exc}")[:1000]
+        if job.attempts >= max_attempts:
+            job.status = "dead_letter"
+            pay_in.status = "failed"
+            pay_in.failure_code = "SIMULATOR_DELIVERY_FAILED"
+        else:
+            job.run_at = datetime.now(UTC) + timedelta(seconds=min(300, 2**job.attempts))
+    session.commit()
+    return True
+
+
 def run_once(
     session_factory: sessionmaker[Session],
     email_provider: EmailProvider,
     *,
     max_attempts: int = 5,
     batch_size: int = 20,
+    simulator_enabled: bool = False,
 ) -> int:
     """Claim and process up to `batch_size` due jobs. Returns count processed."""
     processed = 0
     for _ in range(batch_size):
         with session_factory() as session:
+            if simulator_enabled and _process_due_simulated_pay_in(
+                session, max_attempts=max_attempts
+            ):
+                processed += 1
+                continue
             job = _claim_next_job(session)
         if job is None:
             break
@@ -411,12 +468,18 @@ def run_forever(
     max_poll_seconds: float = 60.0,
     max_attempts: int = 5,
     stop_event: threading.Event | None = None,
+    simulator_enabled: bool = False,
 ) -> None:
     """Run the jobs worker loop with exponential idle backoff (AD-8)."""
     poll_interval = min_poll_seconds
     while stop_event is None or not stop_event.is_set():
         try:
-            count = run_once(session_factory, email_provider, max_attempts=max_attempts)
+            count = run_once(
+                session_factory,
+                email_provider,
+                max_attempts=max_attempts,
+                simulator_enabled=simulator_enabled,
+            )
             if count > 0:
                 poll_interval = min_poll_seconds
             else:
@@ -452,6 +515,7 @@ def main() -> None:
             min_poll_seconds=settings.WORKER_POLL_MIN_SECONDS,
             max_poll_seconds=settings.WORKER_POLL_MAX_SECONDS,
             max_attempts=settings.WORKER_MAX_ATTEMPTS,
+            simulator_enabled=settings.payment_simulator_enabled,
         )
     finally:
         engine.dispose()

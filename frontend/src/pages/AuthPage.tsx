@@ -42,6 +42,7 @@ export const AuthPage: React.FC = () => {
     // Update app state with real user data
     setAuth({
       id: user.id,
+      role: user.role,
       accountCode: '',
       firstName: user.first_name,
       lastName: user.last_name,
@@ -138,7 +139,6 @@ export const AuthPage: React.FC = () => {
   const handleLogin = async () => {
     await apiClient.login(email, password);
     await loadAuthenticatedUser();
-    navigate('/dashboard');
   };
 
   const handleRegister = async () => {
@@ -494,7 +494,7 @@ export const AuthPage: React.FC = () => {
             <div className="mt-6 space-y-3">
               {[
                 'Priority-ordered fixed & percentage split rules',
-                'Dedicated Flutterwave Virtual Account',
+                'Dedicated Salary Account',
                 'BVN & NIN verified automated disbursements',
               ].map((item) => (
                 <div key={item} className="flex items-start gap-2 text-xs text-slate-700">

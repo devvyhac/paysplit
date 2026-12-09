@@ -18,8 +18,8 @@ from paysplit.common.errors import BadRequestError, ServiceUnavailableError, Una
 from paysplit.common.logging import get_logger, scrub_value
 from paysplit.modules.auth.dependencies import public_route
 from paysplit.modules.kyc import service as kyc_service
-from paysplit.modules.salary import service as salary_service
 from paysplit.modules.webhooks.models import ProviderEvent
+from paysplit.modules.webhooks.service import ingest_payment_event
 
 logger = get_logger(__name__)
 
@@ -139,28 +139,8 @@ async def receive_payment_webhook(
             raise ServiceUnavailableError(code=exc.code, message=exc.message) from exc
         raise BadRequestError(code=exc.code, message=exc.message) from exc
 
-    safe_payload = scrub_value(event.raw_metadata)
-    provider_event = ProviderEvent(
-        provider=event.provider,
-        event_key=event.event_key,
-        event_type=event.event_type,
-        payload=safe_payload if isinstance(safe_payload, dict) else {},
-        signature_valid=True,
-        processed_at=datetime.now(UTC),
-    )
-
-    try:
-        with session.begin_nested():
-            session.add(provider_event)
-            session.flush()
-    except IntegrityError:
-        session.rollback()
-        return {"status": "ok", "duplicate": True}
-
-    outcome = salary_service.process_pay_in_webhook(session, event=event)
-    if outcome == "duplicate":
-        session.commit()
-        return {"status": "ok", "duplicate": True}
-
+    outcome = ingest_payment_event(session, event=event)
     session.commit()
+    if outcome == "duplicate":
+        return {"status": "ok", "duplicate": True}
     return {"status": "ok", "duplicate": False, "outcome": outcome}

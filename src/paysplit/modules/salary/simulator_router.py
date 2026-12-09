@@ -1,0 +1,201 @@
+"""Admin-only salary pay-in simulator API."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from paysplit.common.db import get_db
+from paysplit.common.errors import NotFoundError
+from paysplit.common.schemas import BaseRequest
+from paysplit.modules.audit import service as audit_service
+from paysplit.modules.auth.dependencies import require_admin
+from paysplit.modules.auth.models import User
+from paysplit.modules.beneficiaries.models import Beneficiary
+from paysplit.modules.collection_accounts.models import CollectionAccount
+from paysplit.modules.rules.models import SplitRule
+from paysplit.modules.salary import simulator_service as service
+from paysplit.modules.salary.models import SimulatedPayIn
+from paysplit.modules.wallets.models import Wallet
+
+Admin = Annotated[User, Depends(require_admin)]
+Database = Annotated[Session, Depends(get_db)]
+
+
+def require_simulator(request: Request, _admin: Admin) -> None:
+    if not request.app.state.settings.payment_simulator_enabled:
+        raise NotFoundError(code="SIMULATOR_DISABLED", message="Payment simulator is unavailable.")
+
+
+router = APIRouter(
+    prefix="/admin/simulated-pay-ins",
+    tags=["Admin simulated pay-ins"],
+    dependencies=[Depends(require_simulator)],
+)
+
+
+class CustomerResponse(BaseModel):
+    id: UUID
+    email: str
+    first_name: str
+    last_name: str
+    account_number: str
+    account_name: str | None
+    bank_name: str | None
+    currency: str
+
+
+class RuleResponse(BaseModel):
+    id: UUID
+    name: str
+    destination_type: str
+    destination_name: str
+    wallet_id: UUID | None
+    beneficiary_id: UUID | None
+    method: str
+    value: str
+    priority: int
+
+
+class CustomerDetailResponse(CustomerResponse):
+    rules: list[RuleResponse]
+
+
+class Submission(BaseRequest):
+    customer_id: UUID
+    amount_kobo: int = Field(strict=True, gt=0, le=9_007_199_254_740_991)
+    delay_seconds: int = Field(default=0, strict=True, ge=0, le=3600)
+
+
+class PayInResponse(BaseModel):
+    reference: str
+    customer_id: UUID
+    admin_id: UUID
+    account_number: str
+    amount_kobo: int
+    status: str
+    scheduled_at: datetime
+    credited_at: datetime | None
+    failure_code: str | None
+    duplicate: bool
+    split_status: Literal["queued"] | None
+
+
+def customer_response(user: User, account: CollectionAccount) -> CustomerResponse:
+    assert account.account_number is not None
+    return CustomerResponse(
+        id=user.id,
+        email=user.email,
+        first_name=user.first_name,
+        last_name=user.last_name,
+        account_number=account.account_number,
+        account_name=account.account_name,
+        bank_name=account.bank_name,
+        currency=account.currency,
+    )
+
+
+def pay_in_response(pay_in: SimulatedPayIn, *, duplicate: bool = False) -> PayInResponse:
+    return PayInResponse(
+        reference=pay_in.reference,
+        customer_id=pay_in.customer_id,
+        admin_id=pay_in.admin_id,
+        account_number=pay_in.account_number,
+        amount_kobo=pay_in.amount_kobo,
+        status=pay_in.status,
+        scheduled_at=pay_in.scheduled_at,
+        credited_at=pay_in.credited_at,
+        failure_code=pay_in.failure_code,
+        duplicate=duplicate,
+        split_status="queued" if pay_in.status == "credited" else None,
+    )
+
+
+@router.get("/customers")
+def list_customers(session: Database) -> list[CustomerResponse]:
+    query = service.eligible_customers_query().order_by(User.email, User.id)
+    return [customer_response(user, account) for user, account in session.execute(query)]
+
+
+@router.get("/customers/{customer_id}")
+def get_customer(customer_id: UUID, session: Database) -> CustomerDetailResponse:
+    eligible = service.eligible_customer(session, customer_id)
+    if eligible is None:
+        raise service.ineligible_customer()
+    rules = session.execute(
+        select(SplitRule, func.coalesce(Wallet.name, Beneficiary.name))
+        .outerjoin(Wallet, Wallet.id == SplitRule.wallet_id)
+        .outerjoin(Beneficiary, Beneficiary.id == SplitRule.beneficiary_id)
+        .where(SplitRule.user_id == customer_id, SplitRule.status == "active")
+        .order_by(SplitRule.priority, SplitRule.created_at, SplitRule.id)
+    )
+    return CustomerDetailResponse(
+        **customer_response(*eligible).model_dump(),
+        rules=[
+            RuleResponse(
+                id=rule.id,
+                name=rule.name,
+                destination_type=rule.destination_type,
+                destination_name=destination_name,
+                wallet_id=rule.wallet_id,
+                beneficiary_id=rule.beneficiary_id,
+                method=rule.method,
+                value=str(rule.value),
+                priority=rule.priority,
+            )
+            for rule, destination_name in rules
+        ],
+    )
+
+
+@router.post("", status_code=201)
+def submit_pay_in(
+    body: Submission,
+    response: Response,
+    admin: Admin,
+    session: Database,
+    idempotency_key: Annotated[
+        str, Header(alias="Idempotency-Key", min_length=1, max_length=128, pattern=r"^\S+$")
+    ],
+) -> PayInResponse:
+    pay_in, duplicate = service.register_pay_in(
+        session,
+        admin_id=admin.id,
+        customer_id=body.customer_id,
+        amount_kobo=body.amount_kobo,
+        delay_seconds=body.delay_seconds,
+        idempotency_key=idempotency_key,
+    )
+    session.commit()
+    response.status_code = 200 if duplicate else (202 if pay_in.status == "scheduled" else 201)
+    return pay_in_response(pay_in, duplicate=duplicate)
+
+
+@router.get("/{reference}")
+def get_pay_in(reference: str, session: Database) -> PayInResponse:
+    return pay_in_response(service.get_request(session, reference))
+
+
+@router.post("/{reference}/replay")
+def replay_pay_in(reference: str, admin: Admin, session: Database) -> PayInResponse:
+    pay_in = service.get_request(session, reference, lock=True)
+    duplicate = False
+    if pay_in.status == "credited":
+        duplicate = service.deliver_pay_in(session, pay_in) == "duplicate"
+        audit_service.record(
+            session,
+            action="simulator.pay_in_replayed",
+            actor_user_id=admin.id,
+            actor_role="admin",
+            target_type="simulated_pay_in",
+            target_id=pay_in.reference,
+            metadata={"duplicate": duplicate},
+        )
+        session.commit()
+    return pay_in_response(pay_in, duplicate=duplicate)

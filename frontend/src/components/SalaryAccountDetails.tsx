@@ -6,12 +6,12 @@ import type { SalaryAccount } from '../api/salaryAccount';
 
 type AccountView =
   | { kind: 'loading' | 'missing' | 'pending' | 'needs-review' | 'failed' | 'load-error' | 'setup-error' | 'kyc' | 'email' }
-  | { kind: 'active'; number: string; name: string; bank: string };
+  | { kind: 'active'; number: string; name: string; bank: string; simulated: boolean };
 
 function accountView(account: SalaryAccount): AccountView {
   if (account.status === 'active' && account.account_number?.trim() &&
       account.account_name?.trim() && account.bank_name?.trim()) {
-    return { kind: 'active', number: account.account_number, name: account.account_name, bank: account.bank_name };
+    return { kind: 'active', number: account.account_number, name: account.account_name, bank: account.bank_name, simulated: account.provider === 'simulator' };
   }
   if (account.status === 'pending' && account.last_error) return { kind: 'needs-review' };
   if (account.status === 'pending' || account.status === 'failed') return { kind: account.status };
@@ -31,7 +31,7 @@ function errorView(error: unknown, provision: boolean): AccountView {
 
 const accountMessages = {
   loading: 'Loading your salary account…',
-  missing: 'Set up a salary account to get the bank details your employer needs for transfers.',
+  missing: 'Set up a salary account to get your dedicated account details.',
   pending: 'Your salary account setup is in progress.',
   'needs-review': 'Your salary account setup needs review. Contact support before trying again.',
   failed: 'Salary account setup failed. Please try again.',
@@ -97,7 +97,9 @@ export const SalaryAccountDetails: React.FC<SalaryAccountDetailsProps> = ({ demo
         <p className="text-sm text-slate-700">Sign in to set up your salary account.</p>
       ) : view.kind === 'active' ? (
         <div className={inline ? 'relative' : 'rounded-2xl border border-[#E4E4E4] bg-[#F8FBFF] p-4'}>
-          {!inline && (
+          {view.simulated ? (
+            <p className="mb-3 text-sm font-semibold text-amber-800">Simulated account · Test credits only</p>
+          ) : !inline && (
             <p className="mb-4 text-sm text-slate-700">Share these bank details with your employer for salary transfers.</p>
           )}
           <div className={inline ? undefined : 'flex items-start justify-between gap-4'}>
@@ -143,7 +145,7 @@ export const SalaryAccountDetails: React.FC<SalaryAccountDetailsProps> = ({ demo
           <p role="status" className="text-sm text-slate-700">{accountMessages[view.kind]}</p>
           {canProvision && (
             <p className="text-sm text-slate-700">
-              By continuing, you agree to share your verified BVN or NIN and contact details with Flutterwave to open this account.
+              If a payment partner opens your account, continuing authorizes sharing your verified BVN or NIN and contact details with that partner.
             </p>
           )}
           {(canProvision || canRefresh) && (
