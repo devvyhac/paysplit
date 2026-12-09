@@ -3,19 +3,14 @@ import { Check, Copy, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from '../components/layout/PageHeader';
 import { ModalShell } from '../components/modals/ModalShell';
+import { SalaryAccountDetails } from '../components/SalaryAccountDetails';
 import { WalletCompactRow } from '../components/WalletCardTile';
 import { useAppState } from '../context/AppStateContext';
 import { customerApi, customerError } from '../api/customer';
 import type { Customer } from '../api/customer';
 import { koboToNairaString, nairaToKobo } from '../lib/money';
 
-interface ProfileSettingsPageProps {
-  onOpenAccountDetails: () => void;
-}
-
-export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
-  onOpenAccountDetails,
-}) => {
+export const ProfileSettingsPage: React.FC = () => {
   const { state, updateProfile, updateNotificationPrefs } = useAppState();
   const navigate = useNavigate();
   const demo = state.isDemoSession;
@@ -183,20 +178,15 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
             )}
           </div>
 
-          {/* Account Details Card */}
-          <div className="rounded-3xl border border-[#E4E4E4] bg-white p-5 shadow-card">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">Salary Account</h3>
-              <button
-                type="button"
-                onClick={onOpenAccountDetails}
-                className="text-xs font-semibold text-[#24A0ED] hover:underline"
-              >
-                Salary Account Setup
-              </button>
+          <section aria-labelledby="account-details-heading" className="rounded-3xl border border-[#E4E4E4] bg-[#F7F7F7] p-2 shadow-card">
+            <h2 id="account-details-heading" className="px-5 pb-3 pt-2.5 text-base font-medium text-slate-900">
+              Account Details
+            </h2>
+            <div className="rounded-[20px] border border-[#E4E4E4] bg-white p-3.5">
+              <SalaryAccountDetails key={state.user.id} demo={Boolean(demo)} inline />
             </div>
 
-            <h3 className="mb-2.5 mt-5 text-sm font-semibold text-slate-900">Wallets</h3>
+            <h3 className="mb-3 mt-5 px-5 text-base font-medium text-slate-900">Wallets</h3>
             <div className="space-y-2">
               {state.wallets.length === 0 ? (
                 <p className="text-xs text-slate-500">No wallets created yet.</p>
@@ -210,7 +200,7 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
                 ))
               )}
             </div>
-          </div>
+          </section>
         </div>
 
         {/* Right Column */}

@@ -201,7 +201,33 @@ def provision_collection_account(
                 "currency": result.currency,
             },
         )
-        session.commit()
+        try:
+            session.commit()
+        except IntegrityError as exc:
+            constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint != "uq_collection_accounts_account_number":
+                raise
+            session.rollback()
+            message = (
+                "The payment provider returned an account number already assigned in PaySplit. "
+                "Contact support before trying again."
+            )
+            pending = session.get(CollectionAccount, account_id, with_for_update=True)
+            if pending is not None and pending.status == "pending":
+                pending.provider_account_id = result.provider_account_id
+                pending.last_error = message
+                audit_service.record(
+                    session,
+                    action="collection_account.provision_unconfirmed",
+                    actor_user_id=user_id,
+                    actor_role=user_role,
+                    target_type="collection_account",
+                    target_id=str(account_id),
+                    ip_address=ip_address,
+                    metadata={"provider": result.provider, "error_code": "ACCOUNT_NUMBER_CONFLICT"},
+                )
+                session.commit()
+            raise ConflictError(code="PROVISIONING_OUTCOME_UNKNOWN", message=message) from None
         session.refresh(acct_row)
         return _to_response(acct_row), True
 

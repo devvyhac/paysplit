@@ -133,7 +133,7 @@ const AppShell: React.FC = () => {
         <Route path="/analytics" element={<AnalyticsPage />} />
         <Route
           path="/profile"
-          element={<ProfileSettingsPage onOpenAccountDetails={openAccountDetails} />}
+          element={<ProfileSettingsPage />}
         />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>

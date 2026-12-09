@@ -41,7 +41,7 @@ Verify: Check an unapproved user, an approved user with pending provisioning, an
 
 ## Frontend handoff
 
-The navbar account menu, dashboard salary balance card, profile settings and unfunded split dialog open the shared Salary Account modal. Opening it issues `GET /api/v1/salary-account` through the shared bearer-authenticated client. The modal refreshes from the server on each open, cancels its request on close and discards its state when the user or route changes.
+Profile & Settings shows Account Details inline above Wallets. The navbar account menu, dashboard salary balance card and unfunded split dialog open the Salary Account modal. Both presentations use the same bearer-authenticated client and issue `GET /api/v1/salary-account` on mount. Closing the modal or leaving the page cancels any outstanding request.
 
 | Operation and response | Browser behavior |
 | --- | --- |
@@ -63,6 +63,8 @@ Provisioning requires a verified email and approved KYC. The shared client handl
 - A second Chromium check entered through the navbar and held a real GET response while closing the modal. The old response could not populate the reopened modal. A test response missing the bank name kept all transfer details hidden, and reloading restored the complete API response.
 - The frontend production build passed. The targeted salary collection integration and Paystack adapter suites passed all 15 tests with `DATABASE_URL` and `TEST_DATABASE_URL` explicitly set to the disposable loopback instance.
 
+- Chromium verified the restored inline Profile & Settings card against FastAPI and disposable loopback PostgreSQL with the payment fixture. Setup failure hid bank details, retry displayed the three API fields, copying matched the API account number, and reload preserved the account. The card fit the mobile viewport and the dashboard modal still loaded the account.
+
 ### Flutterwave sandbox verification
 
 1. Obtain a Nigerian Flutterwave v3 test secret key and set `FLUTTERWAVE_SECRET_KEY` in the ignored backend `.env`. Leave `FLUTTERWAVE_VIRTUAL_ACCOUNT_BANK_CODE` blank to use the provider default. See the [environment example](../../../.env.example).
@@ -72,6 +74,8 @@ Provisioning requires a verified email and approved KYC. The shared client handl
 5. For provider pay-ins, configure a publicly reachable HTTPS webhook ending in `/api/v1/webhooks/payments` and set the same random hash in Flutterwave and `FLUTTERWAVE_WEBHOOK_SECRET`. FastAPI checks `verif-hash`, verifies the transaction with Flutterwave, matches the original `tx_ref`, and credits the verified amount in kobo once per transaction ID.
 
 Local Chromium against FastAPI and disposable PostgreSQL passed setup, repeat POST, reload and error handling with a payment fixture. Adapter contract tests used the Flutterwave response shape, and FastAPI integration tests verified two distinct payments to the same virtual account and replayed one transaction without a second credit. The merchant Test Mode browser check passed on 2026-12-09 using a fresh local sandbox fixture seeded with Flutterwave's documented test BVN. Flutterwave returned HTTP 200 with an active permanent account and a placeholder note instead of an account name. PaySplit initially returned HTTP 409 and held the account pending. The adapter now uses the name supplied in the request when an active Test Mode account omits its name. The rerun returned HTTP 201, displayed the three bank fields, returned the same account on GET after reload, and returned HTTP 200 on repeat POST with one stored row and one upstream assignment for that user. Funding the account and receiving a real provider webhook were outside this check. [Static NGN virtual accounts](https://developer.flutterwave.com/docs/virtual-accounts/ngn) · [Flutterwave webhook contract](https://developer.flutterwave.com/docs/webhooks)
+
+In a later Test Mode check, two different Flutterwave order references retrieved via the provider API returned the same account number. The database rejected the second local assignment. PaySplit now returns HTTP 409 with `PROVISIONING_OUTCOME_UNKNOWN`, records the provider order reference for reconciliation, and leaves the original account active. A PostgreSQL regression check verifies the second user cannot see the assigned account number or trigger a new assignment by retrying.
 
 ### Previous provider verification
 

@@ -477,3 +477,64 @@ def test_flutterwave_timeout_stays_pending_without_second_assignment(
             assert account["account_number"] is None
             assert account["last_error"]
             assert calls == 1
+
+
+def test_duplicate_flutterwave_account_number_preserves_owner_and_blocks_retry(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    original_user = _create_user(pg_session_factory, email="original-owner@example.com")
+    second_user = _create_user(pg_session_factory, email="duplicate-recipient@example.com")
+    original_headers = _auth_headers(original_user, settings.JWT_SECRET)
+    second_headers = _auth_headers(second_user, settings.JWT_SECRET)
+    calls = 0
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        assert request.url.path == "/v3/virtual-account-numbers"
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "data": {
+                    "account_number": "0123456789",
+                    "account_name": "Ada Okafor",
+                    "bank_name": "Flutterwave MFB",
+                    "order_ref": f"URF_fixture_{calls}",
+                },
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(transport)) as upstream:
+        app.state.payment_provider = FlutterwavePaymentAdapter(
+            secret_key="FLWSECK_TEST-fixture",
+            client=upstream,
+        )
+        with TestClient(app) as client:
+            original = client.post("/api/v1/salary-account", headers=original_headers)
+            assert original.status_code == 201
+            for _ in range(2):
+                conflict = client.post("/api/v1/salary-account", headers=second_headers)
+                assert conflict.status_code == 409
+                error = conflict.json()["error"]
+                assert error["code"] == "PROVISIONING_OUTCOME_UNKNOWN"
+                assert "already assigned" in error["message"]
+                assert "0123456789" not in conflict.text
+            assert calls == 2
+            pending = client.get("/api/v1/salary-account", headers=second_headers).json()
+            assert pending["status"] == "pending"
+            assert pending["account_number"] is None
+            assert "already assigned" in pending["last_error"]
+            assert (
+                client.get("/api/v1/salary-account", headers=original_headers).json()
+                == original.json()
+            )
+
+    with pg_session_factory() as session:
+        second = session.scalar(
+            select(CollectionAccount).where(CollectionAccount.user_id == second_user.id)
+        )
+        assert second is not None
+        assert second.provider_account_id == "URF_fixture_2"
