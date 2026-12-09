@@ -1,0 +1,248 @@
+"""PostgreSQL recovery coverage for reserved beneficiary transfers."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select
+from tests.integration.test_salary_collection import _StubEmailProvider
+from tests.integration.test_split_execution import _prepare
+
+from paysplit.adapters.payment.port import TransferOutcomeEvent
+from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
+from paysplit.core.ledger_rules import AccountType
+from paysplit.modules.collection_accounts.models import CollectionAccount
+from paysplit.modules.ledger.models import LedgerAccount, LedgerTransaction
+from paysplit.modules.ledger.service import get_or_create_system_account
+from paysplit.modules.splits.models import BeneficiaryTransfer, SplitExecution, SplitExecutionItem
+from paysplit.modules.splits.service import _usage
+from paysplit.modules.webhooks.service import ingest_transfer_outcome
+from paysplit.worker import Job, run_once
+
+
+def test_timeout_recovery_and_verified_reversal_are_idempotent(split_api, pg_session_factory):
+    client, user, headers, _settings = split_api
+    _wallet_id, payment_id = _prepare(split_api, pg_session_factory, "transfer-timeout")
+    beneficiary_response = client.post(
+        "/api/v1/beneficiaries",
+        headers=headers,
+        json={
+            "name": "Rent",
+            "category": "rent",
+            "bank_code": "058",
+            "bank_name": "Guaranty Trust Bank",
+            "account_number": "0123456789",
+        },
+    )
+    assert beneficiary_response.status_code == 201, beneficiary_response.text
+    rule = client.post(
+        "/api/v1/rules",
+        headers=headers,
+        json={
+            "name": "Rent payout",
+            "destination_type": "beneficiary",
+            "beneficiary_id": beneficiary_response.json()["id"],
+            "method": "fixed",
+            "value": 20_000,
+            "priority": 2,
+        },
+    )
+    assert rule.status_code == 201, rule.text
+    assert (
+        client.post(f"/api/v1/rules/{rule.json()['id']}/activate", headers=headers).status_code
+        == 200
+    )
+
+    run = client.post(
+        "/api/v1/splits/run-now",
+        headers=headers | {"Idempotency-Key": "transfer-run"},
+        json={"salary_payment_id": str(payment_id), "confirm": True},
+    )
+    assert run.status_code == 200, run.text
+    assert run.json()["execution"]["status"] == "pending"
+    assert any(
+        item["destination_type"] == "beneficiary" and item["status"] == "pending"
+        for item in run.json()["items"]
+    )
+    replay = client.post(
+        "/api/v1/splits/run-now",
+        headers=headers | {"Idempotency-Key": "transfer-run"},
+        json={"salary_payment_id": str(payment_id), "confirm": True},
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["execution"]["id"] == run.json()["execution"]["id"]
+
+    with pg_session_factory() as session:
+        transfer = session.scalar(
+            select(BeneficiaryTransfer).where(BeneficiaryTransfer.user_id == user.id)
+        )
+        assert transfer is not None
+        reference = transfer.reference
+        pending = get_or_create_system_account(session, AccountType.PENDING_PAYOUT)
+        assert pending.cached_balance == 20_000
+        reservation = session.get(LedgerTransaction, transfer.reservation_transaction_id)
+        assert sum(entry.signed_amount for entry in reservation.entries) == 0
+        salary = session.scalar(
+            select(CollectionAccount).where(CollectionAccount.user_id == user.id)
+        )
+        salary_ledger = session.get(LedgerAccount, salary.ledger_account_id)
+        assert salary_ledger.cached_balance == 55_000
+    provider = SimulatedPaymentAdapter({reference: "timeout"})
+    run_once(pg_session_factory, _StubEmailProvider(), batch_size=10, transfer_provider=provider)
+    with pg_session_factory() as session:
+        verification_job = session.scalar(
+            select(Job).where(Job.idempotency_key.like(f"verify:{transfer.id}:%"))
+        )
+        assert verification_job is not None
+        verification_job.run_at = datetime.now(UTC)
+        session.commit()
+    run_once(pg_session_factory, _StubEmailProvider(), batch_size=10, transfer_provider=provider)
+    assert provider.calls == ["transfer", "verify_transfer"]
+
+    with pg_session_factory() as session:
+        transfer = session.scalar(
+            select(BeneficiaryTransfer).where(BeneficiaryTransfer.reference == reference)
+        )
+        assert transfer.status == "success"
+        execution = session.get(SplitExecution, run.json()["execution"]["id"])
+        assert execution.status in {"successful", "partially_completed"}
+        pending = get_or_create_system_account(session, AccountType.PENDING_PAYOUT)
+        assert pending.cached_balance == 0
+        reversal = TransferOutcomeEvent(
+            provider="simulator",
+            event_key="transfer-reversed-1",
+            event_type="transfer.reversed",
+            reference=reference,
+            outcome="reversed",
+            provider_transfer_id=transfer.provider_transfer_id,
+        )
+        assert ingest_transfer_outcome(session, event=reversal) == "processed"
+        session.commit()
+    with pg_session_factory() as session:
+        assert ingest_transfer_outcome(session, event=reversal) == "duplicate"
+        out_of_order = TransferOutcomeEvent(
+            provider="simulator",
+            event_key="transfer-success-late",
+            event_type="transfer.success",
+            reference=reference,
+            outcome="success",
+            provider_transfer_id=transfer.provider_transfer_id,
+        )
+        assert ingest_transfer_outcome(session, event=out_of_order) == "processed"
+        session.commit()
+        current = session.scalar(
+            select(BeneficiaryTransfer).where(BeneficiaryTransfer.reference == reference)
+        )
+        assert current.status == "reversed"
+        assert current.reversal_transaction_id is not None
+        assert current.release_transaction_id is None
+        reversal_tx = session.get(LedgerTransaction, current.reversal_transaction_id)
+        assert sum(entry.signed_amount for entry in reversal_tx.entries) == 0
+        salary = session.scalar(
+            select(CollectionAccount).where(CollectionAccount.user_id == user.id)
+        )
+        salary_ledger = session.get(LedgerAccount, salary.ledger_account_id)
+        assert salary_ledger.cached_balance == 75_000
+        now = datetime.now(UTC)
+        current.reserved_at = now - timedelta(days=40)
+        current.succeeded_at = now - timedelta(days=40)
+        session.flush()
+        assert _usage(session, user.id, now) == (25_000, 25_000)
+        current.status = "processing"
+        session.flush()
+        assert _usage(session, user.id, now) == (45_000, 45_000)
+
+    _wallet_id, second_payment_id = _prepare(split_api, pg_session_factory, "transfer-failure")
+    second_run = client.post(
+        "/api/v1/splits/run-now",
+        headers=headers | {"Idempotency-Key": "transfer-run-failure"},
+        json={"salary_payment_id": str(second_payment_id), "confirm": True},
+    )
+    assert second_run.status_code == 200, second_run.text
+    with pg_session_factory() as session:
+        second_transfer = session.scalar(
+            select(BeneficiaryTransfer).where(
+                BeneficiaryTransfer.execution_item_id.in_(
+                    select(SplitExecutionItem.id).where(
+                        SplitExecutionItem.execution_id == second_run.json()["execution"]["id"]
+                    )
+                )
+            )
+        )
+        assert second_transfer is not None
+        failed_reference = second_transfer.reference
+    failed_provider = SimulatedPaymentAdapter({failed_reference: "failed"})
+    run_once(
+        pg_session_factory,
+        _StubEmailProvider(),
+        batch_size=10,
+        transfer_provider=failed_provider,
+    )
+    with pg_session_factory() as session:
+        failed_transfer = session.scalar(
+            select(BeneficiaryTransfer).where(
+                BeneficiaryTransfer.reference == failed_reference
+            )
+        )
+        assert failed_transfer.status == "failed"
+        assert failed_transfer.release_transaction_id is not None
+        assert failed_transfer.settlement_transaction_id is None
+        release = session.get(LedgerTransaction, failed_transfer.release_transaction_id)
+        assert sum(entry.signed_amount for entry in release.entries) == 0
+
+
+def test_concurrent_run_replay_reserves_one_beneficiary_transfer(split_api, pg_session_factory):
+    client, user, headers, _settings = split_api
+    _wallet_id, payment_id = _prepare(split_api, pg_session_factory, "transfer-concurrent")
+    beneficiary_response = client.post(
+        "/api/v1/beneficiaries",
+        headers=headers,
+        json={
+            "name": "Rent",
+            "category": "rent",
+            "bank_code": "058",
+            "bank_name": "Guaranty Trust Bank",
+            "account_number": "0123456789",
+        },
+    )
+    assert beneficiary_response.status_code == 201, beneficiary_response.text
+    rule = client.post(
+        "/api/v1/rules",
+        headers=headers,
+        json={
+            "name": "Rent payout",
+            "destination_type": "beneficiary",
+            "beneficiary_id": beneficiary_response.json()["id"],
+            "method": "fixed",
+            "value": 20_000,
+            "priority": 2,
+        },
+    )
+    assert rule.status_code == 201, rule.text
+    activated = client.post(f"/api/v1/rules/{rule.json()['id']}/activate", headers=headers)
+    assert activated.status_code == 200, activated.text
+
+    def run_once(_index: int) -> tuple[int, str | None]:
+        response = client.post(
+            "/api/v1/splits/run-now",
+            headers=headers | {"Idempotency-Key": "concurrent-transfer-run"},
+            json={"salary_payment_id": str(payment_id), "confirm": True},
+        )
+        return response.status_code, response.json().get("execution", {}).get("id")
+
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        results = list(executor.map(run_once, range(10)))
+    assert {status for status, _execution_id in results} == {200}
+    assert len({execution_id for _status, execution_id in results}) == 1
+    with pg_session_factory() as session:
+        execution = session.scalar(
+            select(SplitExecution).where(SplitExecution.salary_payment_id == payment_id)
+        )
+        transfers = session.scalar(
+            select(func.count()).select_from(BeneficiaryTransfer).where(
+                BeneficiaryTransfer.user_id == user.id
+            )
+        )
+        assert execution is not None
+        assert transfers == 1

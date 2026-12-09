@@ -31,7 +31,10 @@ Database = Annotated[Session, Depends(get_db)]
 
 
 def require_simulator(request: Request, _admin: Admin) -> None:
-    if not request.app.state.settings.payment_simulator_enabled:
+    if (
+        not request.app.state.settings.payment_simulator_enabled
+        or request.app.state.settings.PAYOUT_FUNDING_MODE != "simulator"
+    ):
         raise NotFoundError(code="SIMULATOR_DISABLED", message="Payment simulator is unavailable.")
 
 

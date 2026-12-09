@@ -48,6 +48,7 @@ class Settings(BaseSettings):
 
     # Payments
     PAYMENT_PROVIDER: Literal["auto", "simulator", "flutterwave"] = "auto"
+    PAYOUT_FUNDING_MODE: Literal["simulator", "verified_funds"] = "simulator"
     FLUTTERWAVE_SECRET_KEY: str = ""
     FLUTTERWAVE_WEBHOOK_SECRET: str = ""
     FLUTTERWAVE_BASE_URL: str = "https://api.flutterwave.com/v3"
@@ -94,6 +95,10 @@ class Settings(BaseSettings):
     def _reject_production_simulator(self) -> Settings:
         if self.APP_ENV == "production" and self.PAYMENT_PROVIDER == "simulator":
             raise ValueError("The payment simulator is unavailable in production")
+        if self.APP_ENV == "production" and self.PAYOUT_FUNDING_MODE == "simulator":
+            raise ValueError("Simulator-funded payouts are unavailable in production")
+        if self.PAYOUT_FUNDING_MODE == "verified_funds" and self.PAYMENT_PROVIDER != "flutterwave":
+            raise ValueError("Verified-funds mode requires the Flutterwave payment provider")
         return self
 
     @property

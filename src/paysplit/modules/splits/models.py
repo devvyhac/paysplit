@@ -55,8 +55,8 @@ class SplitExecution(TimestampMixin, Base):
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
-    completed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=True
     )
 
 
@@ -101,3 +101,105 @@ class SplitExecutionItem(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class BeneficiaryTransfer(TimestampMixin, Base):
+    """Durable payout instruction; provider calls always happen after its reserve commits."""
+
+    __tablename__ = "beneficiary_transfers"
+    __table_args__ = (
+        UniqueConstraint("execution_item_id", name="uq_beneficiary_transfers_item"),
+        UniqueConstraint("reference", name="uq_beneficiary_transfers_reference"),
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'success', 'failed', 'reversed')",
+            name="ck_beneficiary_transfers_status",
+        ),
+        CheckConstraint(
+            "funding_provenance IN ('simulated', 'provider_verified')",
+            name="ck_beneficiary_transfers_provenance",
+        ),
+        CheckConstraint(
+            "amount_kobo > 0 AND currency = 'NGN'", name="ck_beneficiary_transfers_amount"
+        ),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    execution_item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("split_execution_items.id", ondelete="RESTRICT"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_environment: Mapped[str] = mapped_column(String(16), nullable=False)
+    funding_provenance: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_transfer_id: Mapped[str | None] = mapped_column(String(255))
+    routing_snapshot_encrypted: Mapped[str] = mapped_column(String, nullable=False)
+    amount_kobo: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="NGN")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    reservation_transaction_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("ledger_transactions.id", ondelete="RESTRICT"), nullable=False
+    )
+    settlement_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("ledger_transactions.id", ondelete="RESTRICT")
+    )
+    release_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("ledger_transactions.id", ondelete="RESTRICT")
+    )
+    reversal_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("ledger_transactions.id", ondelete="RESTRICT")
+    )
+    reserved_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    succeeded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TransferAttempt(Base):
+    __tablename__ = "transfer_attempts"
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN ('accepted', 'timeout', 'failed', 'unknown')",
+            name="ck_transfer_attempts_outcome",
+        ),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    transfer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("beneficiary_transfers.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    attempt_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    detail: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class WalletSalaryRequest(Base):
+    __tablename__ = "wallet_salary_requests"
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_wallet_salary_user_key"),
+        UniqueConstraint("ledger_transaction_id", name="uq_wallet_salary_ledger_transaction"),
+        CheckConstraint("amount_kobo > 0", name="ck_wallet_salary_amount"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    wallet_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("wallets.id", ondelete="RESTRICT"), nullable=False
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    amount_kobo: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    ledger_transaction_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("ledger_transactions.id", ondelete="RESTRICT"), nullable=False
+    )
+
+
+class FundingMode(Base):
+    """Database-side payout mode; deployment must explicitly promote verified-funds DBs."""
+
+    __tablename__ = "app_funding_mode"
+    id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False, default="simulator")

@@ -27,6 +27,7 @@ from paysplit.modules.ledger import models as _ledger_models  # noqa: F401
 from paysplit.modules.rules import models as _rules_models  # noqa: F401
 from paysplit.modules.salary import models as _salary_models  # noqa: F401
 from paysplit.modules.splits import models as _split_models  # noqa: F401
+from paysplit.modules.splits.models import FundingMode
 from paysplit.modules.users import models as _users_models  # noqa: F401
 from paysplit.modules.wallets import models as _wallets_models  # noqa: F401
 from paysplit.modules.webhooks import models as _webhooks_models  # noqa: F401
@@ -109,7 +110,8 @@ def pg_session_factory(pg_engine) -> Iterator[sessionmaker[Session]]:
     with pg_engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE TABLE split_execution_items, split_executions, split_rules, "
+                "TRUNCATE TABLE wallet_salary_requests, transfer_attempts, "
+                "beneficiary_transfers, split_execution_items, split_executions, split_rules, "
                 "beneficiaries, wallets, simulated_pay_ins, salary_payments, "
                 "collection_accounts, "
                 "ledger_entries, ledger_transactions, ledger_accounts, "
@@ -119,6 +121,9 @@ def pg_session_factory(pg_engine) -> Iterator[sessionmaker[Session]]:
             )
         )
     with factory() as session:
+        funding_mode = session.get(FundingMode, 1)
+        if funding_mode is None:
+            session.add(FundingMode(id=1, mode="simulator"))
         existing_tiers = set(session.scalars(select(TransactionLimit.tier)).all())
         defaults = [
             TransactionLimit(
@@ -141,5 +146,5 @@ def pg_session_factory(pg_engine) -> Iterator[sessionmaker[Session]]:
         missing = [limit for limit in defaults if limit.tier not in existing_tiers]
         if missing:
             session.add_all(missing)
-            session.commit()
+        session.commit()
     yield factory

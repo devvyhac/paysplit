@@ -47,6 +47,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> Any:
+        if resolved_settings.APP_ENV != "test":
+            with session_factory() as startup_session:
+                from paysplit.modules.splits.models import FundingMode
+
+                db_mode = startup_session.get(FundingMode, 1)
+                if db_mode is None:
+                    raise RuntimeError("Database funding mode is not initialized")
+                actual_mode = db_mode.mode
+                if actual_mode != resolved_settings.PAYOUT_FUNDING_MODE:
+                    raise RuntimeError("PAYOUT_FUNDING_MODE does not match database funding mode")
         stop_event = threading.Event()
         worker_thread: threading.Thread | None = None
         if resolved_settings.RUN_EMBEDDED_WORKER and resolved_settings.APP_ENV != "test":
@@ -62,7 +72,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "max_poll_seconds": resolved_settings.WORKER_POLL_MAX_SECONDS,
                     "max_attempts": resolved_settings.WORKER_MAX_ATTEMPTS,
                     "stop_event": stop_event,
-                    "simulator_enabled": resolved_settings.payment_simulator_enabled,
+                    "simulator_enabled": (
+                        resolved_settings.payment_simulator_enabled
+                        and resolved_settings.PAYOUT_FUNDING_MODE == "simulator"
+                    ),
+                    "transfer_provider": (
+                        SimulatedPaymentAdapter()
+                        if resolved_settings.PAYOUT_FUNDING_MODE == "simulator"
+                        else None
+                    ),
                 },
                 name="paysplit-outbox-worker",
                 daemon=True,

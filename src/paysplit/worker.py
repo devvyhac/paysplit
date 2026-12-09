@@ -33,8 +33,16 @@ JOB_TYPE_SEND_EMAIL = "send_email"
 JOB_TYPE_KYC_NOTIFICATION = "kyc_notification"
 JOB_TYPE_EXECUTE_SPLIT = "execute_split"
 JOB_TYPE_SIMULATED_PAY_IN = "simulated_pay_in"
+JOB_TYPE_DISPATCH_TRANSFER = "dispatch_transfer"
+JOB_TYPE_VERIFY_TRANSFER = "verify_transfer"
 REGISTERED_JOB_TYPES: frozenset[str] = frozenset(
-    {JOB_TYPE_SEND_EMAIL, JOB_TYPE_KYC_NOTIFICATION, JOB_TYPE_EXECUTE_SPLIT}
+    {
+        JOB_TYPE_SEND_EMAIL,
+        JOB_TYPE_KYC_NOTIFICATION,
+        JOB_TYPE_EXECUTE_SPLIT,
+        JOB_TYPE_DISPATCH_TRANSFER,
+        JOB_TYPE_VERIFY_TRANSFER,
+    }
 )
 
 
@@ -183,6 +191,7 @@ def _process_email_job(
     template = str(payload.get("template", "transactional"))
 
     provider_name = getattr(email_provider, "provider_name", "email")
+    result = None
     try:
         result = email_provider.send(message)
         with session_factory() as session:
@@ -417,7 +426,6 @@ def _process_split_job(
     session_factory: sessionmaker[Session], job: Job, *, max_attempts: int
 ) -> None:
     """Run authoritative payment data through the same transaction as Run Now."""
-    from paysplit.common.errors import AppError
     from paysplit.modules.salary.models import SalaryPayment
     from paysplit.modules.splits import service as split_service
 
@@ -432,25 +440,14 @@ def _process_split_job(
                     db_job.status = "completed"
                 session.commit()
                 return
-            # Only reservation readiness is retried here. Eligibility/no-rules blocks
-            # stay unexecuted for explicit Run Now or the 4.3 sweep.
-            try:
-                advisory = split_service.preview_split(
-                    session, payment_id=payment.id, owner_id=payment.user_id
-                )
-                defer = "BENEFICIARY_RESERVATION_UNAVAILABLE" in advisory["blockers"]
-            except AppError:
-                defer = False
-            if defer:
-                attempts = db_job.attempts if db_job is not None else job.attempts
-                if db_job is not None:
-                    db_job.status = "pending" if attempts < max_attempts else "dead_letter"
-                    db_job.locked_at = None
-                    db_job.run_at = datetime.now(UTC) + timedelta(seconds=min(300, 2**attempts))
-                    db_job.last_error = "Beneficiary reservations await split execution story 4.2"
-                session.commit()
-                return
-            split_service.execute_split(session, payment_id=payment.id, trigger="automatic")
+            from paysplit.common.config import get_settings
+
+            split_service.execute_split(
+                session,
+                payment_id=payment.id,
+                trigger="automatic",
+                pii_encryption_key=get_settings().PII_ENCRYPTION_KEY,
+            )
             if db_job is not None:
                 db_job.status = "completed"
                 db_job.locked_at = None
@@ -473,6 +470,191 @@ def _process_split_job(
                     retry_session.commit()
 
 
+def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, provider: Any) -> None:
+    """Dispatch/verify outside DB transactions; ambiguous results remain reserved."""
+    from paysplit.common.errors import AppError
+    from paysplit.modules.auth.models import User
+    from paysplit.modules.collection_accounts.models import CollectionAccount
+    from paysplit.modules.kyc import service as kyc_service
+    from paysplit.modules.splits.models import BeneficiaryTransfer, FundingMode, TransferAttempt
+    from paysplit.modules.splits.transfers import apply_outcome
+
+    with session_factory() as session:
+        transfer_id = uuid.UUID(str(job.payload.get("transfer_id")))
+        transfer_hint = session.get(BeneficiaryTransfer, transfer_id)
+        if transfer_hint is None:
+            db_job = session.get(Job, job.id)
+            if db_job:
+                db_job.status = "dead_letter"
+                db_job.last_error = "Transfer not found"
+            session.commit()
+            return
+        user = session.scalar(
+            select(User).where(User.id == transfer_hint.user_id).with_for_update()
+        )
+        transfer = session.scalar(
+            select(BeneficiaryTransfer)
+            .where(BeneficiaryTransfer.id == transfer_id)
+            .with_for_update()
+        )
+        db_job = session.get(Job, job.id)
+        if transfer is None:
+            if db_job:
+                db_job.status = "dead_letter"
+                db_job.last_error = "Transfer not found"
+            session.commit()
+            return
+        if transfer.status in {"success", "failed", "reversed"}:
+            if db_job:
+                db_job.status = "completed"
+                db_job.locked_at = None
+            session.commit()
+            return
+        funding_mode = session.get(FundingMode, 1)
+        if (
+            funding_mode is None
+            or funding_mode.mode != "simulator"
+            or transfer.funding_provenance != "simulated"
+            or transfer.provider != "simulator"
+        ):
+            if db_job:
+                db_job.status = "dead_letter"
+                db_job.locked_at = None
+                db_job.last_error = "No verified-funds payout adapter is configured"
+            session.add(
+                TransferAttempt(
+                    transfer_id=transfer.id,
+                    attempt_type=job.job_type,
+                    outcome="unknown",
+                    detail="provider mode mismatch",
+                )
+            )
+            session.commit()
+            return
+        reference = transfer.reference
+        # A recovered dispatch job that already crossed the submission boundary
+        # verifies by stable reference; it never blindly submits again.
+        verify_only = job.job_type == JOB_TYPE_VERIFY_TRANSFER or transfer.status == "processing"
+        if job.job_type == JOB_TYPE_DISPATCH_TRANSFER and transfer.status == "pending":
+            account = session.scalar(
+                select(CollectionAccount)
+                .where(CollectionAccount.user_id == transfer.user_id)
+                .with_for_update()
+            )
+            try:
+                if user is None or user.status != "active":
+                    raise ValueError("account is not active")
+                if account is None or account.status != "active":
+                    raise ValueError("salary account is not active")
+                kyc_service.assert_kyc_approved(
+                    session, user, action="beneficiary_payout", for_update=True
+                )
+                from paysplit.core.kyc_types import RestrictedActionKind
+                from paysplit.modules.splits import service as split_service
+
+                now = datetime.now(UTC)
+                daily, monthly = split_service._usage(
+                    session, user.id, now, exclude_transfer_id=transfer.id
+                )
+                kyc_service.assert_can_disburse(
+                    session,
+                    user,
+                    transfer.amount_kobo,
+                    RestrictedActionKind.BENEFICIARY_PAYOUT,
+                    daily_spent_kobo=daily,
+                    monthly_spent_kobo=monthly,
+                    for_update=True,
+                )
+            except (AppError, ValueError) as exc:
+                session.add(
+                    TransferAttempt(
+                        transfer_id=transfer.id,
+                        attempt_type=job.job_type,
+                        outcome="failed",
+                        detail=getattr(exc, "code", "ELIGIBILITY_REVOKED"),
+                    )
+                )
+                apply_outcome(
+                    session,
+                    reference=transfer.reference,
+                    outcome="failed",
+                    source_provider="simulator",
+                )
+                if db_job:
+                    db_job.status = "completed"
+                    db_job.locked_at = None
+                session.commit()
+                return
+            transfer.status = "processing"
+        session.add(
+            TransferAttempt(
+                transfer_id=transfer.id,
+                attempt_type=job.job_type,
+                outcome="unknown",
+                detail="provider call starting",
+            )
+        )
+        session.commit()
+    result = None
+    try:
+        if not verify_only:
+            result = provider.transfer(
+                reference=reference,
+                amount_kobo=transfer.amount_kobo,
+                currency=transfer.currency,
+                routing={},
+            )
+        else:
+            result = provider.verify_transfer(reference=reference)
+        status = result.status
+        error = None
+    except TimeoutError:
+        status, error = "processing", "timeout after provider acceptance"
+    except Exception as exc:
+        status, error = "processing", scrub_string(f"{type(exc).__name__}: {exc}")[:240]
+    with session_factory() as session:
+        locked = session.scalar(
+            select(BeneficiaryTransfer)
+            .where(BeneficiaryTransfer.id == transfer_id)
+            .with_for_update()
+        )
+        if locked:
+            session.add(
+                TransferAttempt(
+                    transfer_id=locked.id,
+                    attempt_type=JOB_TYPE_VERIFY_TRANSFER
+                    if verify_only
+                    else JOB_TYPE_DISPATCH_TRANSFER,
+                    outcome="timeout"
+                    if error and "timeout" in error
+                    else "accepted"
+                    if status == "success"
+                    else "failed"
+                    if status == "failed"
+                    else "unknown",
+                    detail=error or status,
+                )
+            )
+            if result is not None and result.reference != reference:
+                raise ValueError("provider reference mismatch")
+            apply_outcome(
+                session,
+                reference=reference,
+                outcome=status,
+                provider_transfer_id=getattr(result, "provider_transfer_id", None)
+                if result
+                else None,
+                source_provider="simulator",
+                verified=verify_only,
+            )
+        db_job = session.get(Job, job.id)
+        if db_job:
+            db_job.status = "completed"
+            db_job.locked_at = None
+            db_job.last_error = error
+        session.commit()
+
+
 def run_once(
     session_factory: sessionmaker[Session],
     email_provider: EmailProvider,
@@ -480,6 +662,7 @@ def run_once(
     max_attempts: int = 5,
     batch_size: int = 20,
     simulator_enabled: bool = False,
+    transfer_provider: Any | None = None,
 ) -> int:
     """Claim and process up to `batch_size` due jobs. Returns count processed."""
     processed = 0
@@ -509,6 +692,12 @@ def run_once(
             )
         elif job.job_type == JOB_TYPE_EXECUTE_SPLIT:
             _process_split_job(session_factory, job, max_attempts=max_attempts)
+        elif job.job_type in {JOB_TYPE_DISPATCH_TRANSFER, JOB_TYPE_VERIFY_TRANSFER}:
+            if transfer_provider is None:
+                from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
+
+                transfer_provider = SimulatedPaymentAdapter()
+            _process_transfer_job(session_factory, job, transfer_provider)
         else:
             with session_factory() as session:
                 db_job = session.get(Job, job.id)
@@ -529,6 +718,7 @@ def run_forever(
     max_attempts: int = 5,
     stop_event: threading.Event | None = None,
     simulator_enabled: bool = False,
+    transfer_provider: Any | None = None,
 ) -> None:
     """Run the jobs worker loop with exponential idle backoff (AD-8)."""
     poll_interval = min_poll_seconds
@@ -539,6 +729,7 @@ def run_forever(
                 email_provider,
                 max_attempts=max_attempts,
                 simulator_enabled=simulator_enabled,
+                transfer_provider=transfer_provider,
             )
             if count > 0:
                 poll_interval = min_poll_seconds
@@ -556,6 +747,7 @@ def run_forever(
 def main() -> None:
     """Standalone CLI entrypoint (`python -m paysplit.worker`)."""
     from paysplit.adapters.email.brevo import BrevoEmailProvider
+    from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
     from paysplit.common.config import get_settings
     from paysplit.common.db import create_db_engine, create_session_factory
     from paysplit.common.logging import configure_logging
@@ -575,7 +767,12 @@ def main() -> None:
             min_poll_seconds=settings.WORKER_POLL_MIN_SECONDS,
             max_poll_seconds=settings.WORKER_POLL_MAX_SECONDS,
             max_attempts=settings.WORKER_MAX_ATTEMPTS,
-            simulator_enabled=settings.payment_simulator_enabled,
+            simulator_enabled=(
+                settings.payment_simulator_enabled and settings.PAYOUT_FUNDING_MODE == "simulator"
+            ),
+            transfer_provider=(
+                SimulatedPaymentAdapter() if settings.PAYOUT_FUNDING_MODE == "simulator" else None
+            ),
         )
     finally:
         engine.dispose()

@@ -19,6 +19,7 @@ A user can sign in, complete verification, and retrieve a real salary collection
 - **REQ-04 — Balance.** Verify exact ledger-backed salary balances in the frontend after a sandbox pay-in. Sources: backend story 2.1 and planned backend story 5.1.
 - **REQ-05 — Wallets and beneficiaries.** Connect wallet CRUD (with ledger-derived balances and archive guards), Flutterwave bank listing/account resolution, and masked beneficiary CRUD to the backend. Source: backend story 3.1.
 - **REQ-06 — Split rules and salary day.** Connect destination rules, KYC-gated lifecycle actions, and the computed expected salary date. Source: backend story 3.2.
+- **REQ-07 — Split execution and internal wallet return.** Connect preview/Run Now beneficiary transfer reservations and the wallet-to-salary action with backend idempotency and eligibility errors. Sources: backend stories 4.1 and 4.2.
 
 ## Done when
 

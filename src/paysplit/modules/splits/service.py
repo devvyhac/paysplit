@@ -24,7 +24,13 @@ from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.ledger.models import LedgerEntry, LedgerTransaction
 from paysplit.modules.rules.models import SplitRule
 from paysplit.modules.salary.models import SalaryPayment
-from paysplit.modules.splits.models import SplitExecution, SplitExecutionItem
+from paysplit.modules.splits.models import (
+    BeneficiaryTransfer,
+    FundingMode,
+    SplitExecution,
+    SplitExecutionItem,
+)
+from paysplit.modules.splits.transfers import reserve_beneficiary
 from paysplit.modules.wallets.models import Wallet
 
 
@@ -40,6 +46,16 @@ def _payment(
     if payment is None or payment.user_id is None:
         raise NotFoundError(code="SALARY_PAYMENT_NOT_FOUND", message="Salary payment not found.")
     return payment
+
+
+def _database_funding_mode(session: Session) -> str:
+    row = session.get(FundingMode, 1)
+    if row is None or row.mode not in {"simulator", "verified_funds"}:
+        raise ConflictError(
+            code="FUNDING_MODE_MISMATCH",
+            message="The database funding mode is missing or invalid.",
+        )
+    return row.mode
 
 
 def _verify_salary_credit(session: Session, payment: SalaryPayment) -> None:
@@ -120,7 +136,13 @@ def _inputs(
     return inputs, records, min(payment.amount_kobo, max(0, balance)), account_blockers
 
 
-def _usage(session: Session, user_id: UUID, now: datetime) -> tuple[int, int]:
+def _usage(
+    session: Session,
+    user_id: UUID,
+    now: datetime,
+    *,
+    exclude_transfer_id: UUID | None = None,
+) -> tuple[int, int]:
     local_now = now.astimezone(ZoneInfo("Africa/Lagos"))
     day_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
     month_start = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).astimezone(
@@ -130,12 +152,30 @@ def _usage(session: Session, user_id: UUID, now: datetime) -> tuple[int, int]:
         select(LedgerTransaction.created_at, LedgerEntry.signed_amount)
         .join(LedgerEntry, LedgerEntry.transaction_id == LedgerTransaction.id)
         .where(
-            LedgerTransaction.event_type == "wallet_allocation",
+            LedgerTransaction.event_type.in_(("wallet_allocation", "wallet_to_salary")),
             LedgerTransaction.metadata_json["user_id"].as_string() == str(user_id),
         )
     ).all()
     daily = sum(-amount for at, amount in rows if at >= day_start and amount < 0)
     monthly = sum(-amount for at, amount in rows if at >= month_start and amount < 0)
+    transfer_stmt = select(BeneficiaryTransfer).where(
+        BeneficiaryTransfer.user_id == user_id,
+        BeneficiaryTransfer.status.in_(("pending", "processing", "success", "reversed")),
+    )
+    if exclude_transfer_id is not None:
+        transfer_stmt = transfer_stmt.where(BeneficiaryTransfer.id != exclude_transfer_id)
+    transfers = session.scalars(transfer_stmt).all()
+    for transfer in transfers:
+        if transfer.status in {"pending", "processing"}:
+            # Outstanding obligations count across window boundaries until resolved.
+            daily += transfer.amount_kobo
+            monthly += transfer.amount_kobo
+        elif transfer.succeeded_at is not None:
+            # Success and post-success reversal retain gross spend in settlement windows.
+            if transfer.succeeded_at >= day_start:
+                daily += transfer.amount_kobo
+            if transfer.succeeded_at >= month_start:
+                monthly += transfer.amount_kobo
     return daily, monthly
 
 
@@ -149,7 +189,9 @@ def _tier_blocked(session: Session, user: User, plan: Any, now: datetime) -> boo
                 session,
                 user,
                 decision.allocated_kobo,
-                RestrictedActionKind.SPLIT_EXECUTION,
+                RestrictedActionKind.BENEFICIARY_PAYOUT
+                if decision.rule.destination_type == "beneficiary"
+                else RestrictedActionKind.SPLIT_EXECUTION,
                 daily_spent_kobo=daily,
                 monthly_spent_kobo=monthly,
             )
@@ -167,7 +209,7 @@ def _gate_blockers(session: Session, user: User, amount: int) -> list[str]:
     if user.status != "active":
         blockers.append("ACCOUNT_INACTIVE")
     try:
-        kyc_service.assert_kyc_approved(session, user, action="split_execution")
+        kyc_service.assert_kyc_approved(session, user, action="split_execution", for_update=True)
     except ForbiddenError as exc:
         if exc.code not in blockers:
             blockers.append(exc.code)
@@ -216,8 +258,15 @@ def preview_split(session: Session, *, payment_id: UUID, owner_id: UUID) -> dict
         session, user, plan, datetime.now(UTC)
     ):
         blockers.append("TIER_LIMIT_EXCEEDED")
-    if any(d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items):
-        blockers.append("BENEFICIARY_RESERVATION_UNAVAILABLE")
+    expected_provenance = (
+        "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
+    )
+    if payment.funding_provenance != expected_provenance:
+        blockers.append("FUNDING_MODE_MISMATCH")
+    if expected_provenance == "provider_verified" and any(
+        d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
+    ):
+        blockers.append("PAYOUT_PROVIDER_UNAVAILABLE")
     return {
         "salary_payment_id": payment.id,
         "currency": payment.currency,
@@ -236,6 +285,7 @@ def execute_split(
     trigger: Literal["automatic", "manual"],
     owner_id: UUID | None = None,
     idempotency_key: str | None = None,
+    pii_encryption_key: str | None = None,
 ) -> SplitExecution | None:
     """Commit a wallet-only execution, or return None when automatic work is deferred."""
     payment = _payment(session, payment_id, owner_id=owner_id, lock=True)
@@ -279,12 +329,17 @@ def execute_split(
             return None
         raise ForbiddenError(code=readiness[0], message="The salary account is not active.")
     try:
-        kyc_service.assert_kyc_approved(session, user, action="split_execution")
+        kyc_service.assert_kyc_approved(
+            session, user, action="split_execution", for_update=True
+        )
     except ForbiddenError:
         if trigger == "automatic":
             return None
         raise
-    if payment.funding_provenance not in {"simulated", "provider_verified"}:
+    expected_provenance = (
+        "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
+    )
+    if payment.funding_provenance != expected_provenance:
         if trigger == "automatic":
             return None
         raise ConflictError(
@@ -299,16 +354,16 @@ def execute_split(
         if trigger == "automatic":
             return None
         raise ConflictError(code="NO_ALLOCATIONS", message="No split rules can allocate funds.")
-    if any(d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items):
+    if expected_provenance == "provider_verified" and any(
+        d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
+    ):
         if trigger == "automatic":
             return None
         raise ConflictError(
-            code="BENEFICIARY_RESERVATION_UNAVAILABLE",
-            message="Beneficiary reservations are not available yet.",
+            code="PAYOUT_PROVIDER_UNAVAILABLE",
+            message="Beneficiary payouts are unavailable in verified-funds mode.",
         )
-
-    # Tier limits share a single user-level serialization lock. Count wallet postings
-    # in Lagos calendar windows; beneficiary reserves are added by story 4.2.
+    # Tier limits share a user-level serialization lock, including committed reserves.
     now = datetime.now(UTC)
     daily, monthly = _usage(session, user.id, now)
     projected_daily = daily
@@ -320,9 +375,12 @@ def execute_split(
                     session,
                     user,
                     d.allocated_kobo,
-                    RestrictedActionKind.SPLIT_EXECUTION,
+                    RestrictedActionKind.BENEFICIARY_PAYOUT
+                    if d.rule.destination_type == "beneficiary"
+                    else RestrictedActionKind.SPLIT_EXECUTION,
                     daily_spent_kobo=projected_daily,
                     monthly_spent_kobo=projected_monthly,
+                    for_update=True,
                 )
             except ForbiddenError:
                 if trigger == "automatic":
@@ -337,7 +395,22 @@ def execute_split(
         user_id=user.id,
         salary_payment_id=payment.id,
         trigger=trigger,
-        status=("partially_completed" if successful_count and skipped_count else "successful"),
+        status=(
+            "pending"
+            if any(
+                d.allocated_kobo and d.rule.destination_type == "beneficiary" for d in plan.items
+            )
+            else "partially_completed"
+            if successful_count and skipped_count
+            else "successful"
+        ),
+        completed_at=(
+            None
+            if any(
+                d.allocated_kobo and d.rule.destination_type == "beneficiary" for d in plan.items
+            )
+            else now
+        ),
         currency=payment.currency,
         funding_provenance=payment.funding_provenance,
         base_amount_kobo=payment.amount_kobo,
@@ -358,7 +431,13 @@ def execute_split(
             requested_kobo=decision.requested_kobo,
             available_before_kobo=decision.available_before_kobo,
             allocated_kobo=decision.allocated_kobo,
-            status="success" if decision.allocated_kobo else "skipped",
+            status=(
+                "pending"
+                if decision.allocated_kobo and rule.destination_type == "beneficiary"
+                else "success"
+                if decision.allocated_kobo
+                else "skipped"
+            ),
             reason=decision.reason,
             rule_snapshot={
                 "name": rule.name,
@@ -374,25 +453,36 @@ def execute_split(
         session.add(item)
         session.flush()
         if decision.allocated_kobo:
-            assert isinstance(destination, Wallet)
             account = session.get(CollectionAccount, payment.collection_account_id)
             assert account is not None
-            posting = ledger_service.post_plan(
-                session,
-                plan_wallet_allocation(
-                    salary_account_id=account.ledger_account_id,
-                    wallet_account_id=destination.ledger_account_id,
-                    amount=Money(decision.allocated_kobo, payment.currency),
-                    execution_item_id=item.id,
-                ),
-                metadata={
-                    "user_id": str(user.id),
-                    "salary_payment_id": str(payment.id),
-                    "execution_id": str(execution.id),
-                    "funding_provenance": payment.funding_provenance,
-                },
-            )
-            item.wallet_ledger_transaction_id = posting.id
+            if rule.destination_type == "wallet":
+                assert isinstance(destination, Wallet)
+                posting = ledger_service.post_plan(
+                    session,
+                    plan_wallet_allocation(
+                        salary_account_id=account.ledger_account_id,
+                        wallet_account_id=destination.ledger_account_id,
+                        amount=Money(decision.allocated_kobo, payment.currency),
+                        execution_item_id=item.id,
+                    ),
+                    metadata={
+                        "user_id": str(user.id),
+                        "salary_payment_id": str(payment.id),
+                        "execution_id": str(execution.id),
+                        "funding_provenance": payment.funding_provenance,
+                    },
+                )
+                item.wallet_ledger_transaction_id = posting.id
+            else:
+                assert isinstance(destination, Beneficiary)
+                reserve_beneficiary(
+                    session,
+                    execution=execution,
+                    item=item,
+                    beneficiary=destination,
+                    salary_account=account,
+                    encryption_key=pii_encryption_key,
+                )
     audit_service.record(
         session,
         action="split.execution_created",

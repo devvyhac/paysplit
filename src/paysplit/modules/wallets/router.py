@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Header, Query, Request, status
 from sqlalchemy.orm import Session
 
 from paysplit.common.db import get_db
@@ -15,10 +15,30 @@ from paysplit.modules.wallets.schemas import (
     WalletCreateRequest,
     WalletListResponse,
     WalletResponse,
+    WalletToSalaryRequest,
+    WalletToSalaryResponse,
     WalletUpdateRequest,
 )
 
 router = APIRouter(prefix="/wallets", tags=["Wallets"])
+
+
+@router.post("/{wallet_id}/move-to-salary", response_model=WalletToSalaryResponse)
+def move_to_salary(
+    wallet_id: uuid.UUID,
+    payload: WalletToSalaryRequest,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=128),
+    user: User = Depends(require_verified_email),
+    session: Session = Depends(get_db),
+) -> WalletToSalaryResponse:
+    """Move available wallet funds to salary once, without provider dispatch."""
+    return service.move_wallet_to_salary(
+        session,
+        user=user,
+        wallet_id=wallet_id,
+        amount_kobo=payload.amount_kobo,
+        idempotency_key=idempotency_key,
+    )
 
 
 def _client_ip(request: Request) -> str | None:

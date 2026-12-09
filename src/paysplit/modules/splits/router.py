@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -60,6 +60,7 @@ def preview(body: SplitRequest, user: VerifiedUser, session: Database) -> dict:
 @router.post("/run-now", response_model=SplitResponse)
 def run_now(
     body: RunNowRequest,
+    request: Request,
     response: Response,
     user: VerifiedUser,
     session: Database,
@@ -80,6 +81,7 @@ def run_now(
         owner_id=user.id,
         trigger="manual",
         idempotency_key=idempotency_key,
+        pii_encryption_key=request.app.state.settings.PII_ENCRYPTION_KEY,
     )
     assert execution is not None
     result = service.execution_response(session, execution)

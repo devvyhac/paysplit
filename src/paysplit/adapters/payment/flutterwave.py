@@ -19,6 +19,7 @@ from paysplit.adapters.payment.port import (
     PaymentProviderError,
     ResolvedAccountResult,
     SimulatedPayInEvent,
+    TransferOutcomeEvent,
     VirtualAccountResult,
 )
 from paysplit.common.logging import get_logger
@@ -45,6 +46,79 @@ class FlutterwavePaymentAdapter:
     """Flutterwave v3 virtual accounts, webhooks, bank directory, and resolution."""
 
     provider_name: str = "flutterwave"
+
+    def parse_transfer_webhook(self, *, payload: dict[str, Any]) -> TransferOutcomeEvent:
+        """Normalize transfer callbacks without making a provider request."""
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise PaymentProviderError(
+                code="INVALID_TRANSFER_EVENT",
+                message="Transfer event data is missing.",
+                status_code=400,
+            )
+        reference = str(data.get("reference") or data.get("tx_ref") or "").strip()
+        event_type = str(payload.get("event") or payload.get("type") or "transfer.updated")
+        status = str(data.get("status") or payload.get("status") or "").casefold()
+        outcome_map = {
+            "successful": "success",
+            "success": "success",
+            "completed": "success",
+            "failed": "failed",
+            "reversed": "reversed",
+            "reversal": "reversed",
+            "pending": "processing",
+            "processing": "processing",
+            "new": "processing",
+        }
+        outcome = outcome_map.get(status)
+        if not reference or outcome is None:
+            raise PaymentProviderError(
+                code="INVALID_TRANSFER_EVENT",
+                message="Transfer reference or status is invalid.",
+                status_code=400,
+            )
+        raw_id = data.get("id")
+        event_key = str(payload.get("event_id") or f"{reference}:{status}:{raw_id or ''}")
+        raw_amount = data.get("amount_kobo")
+        if raw_amount is None and data.get("amount") is not None:
+            try:
+                scaled_amount = Decimal(str(data["amount"])) * 100
+                if scaled_amount != scaled_amount.to_integral_value():
+                    raise ValueError("amount has fractional kobo")
+                amount_kobo = int(scaled_amount)
+            except (InvalidOperation, ValueError, TypeError, OverflowError) as exc:
+                raise PaymentProviderError(
+                    code="INVALID_TRANSFER_EVENT",
+                    message="Transfer amount is invalid.",
+                    status_code=400,
+                ) from exc
+        else:
+            try:
+                amount_kobo = int(raw_amount)
+            except (ValueError, TypeError, OverflowError) as exc:
+                raise PaymentProviderError(
+                    code="INVALID_TRANSFER_EVENT",
+                    message="Transfer amount is invalid.",
+                    status_code=400,
+                ) from exc
+        if amount_kobo <= 0 or str(data.get("currency") or "").upper() != "NGN":
+            raise PaymentProviderError(
+                code="INVALID_TRANSFER_EVENT",
+                message="Transfer amount or currency is invalid.",
+                status_code=400,
+            )
+        return TransferOutcomeEvent(
+            provider=self.provider_name,
+            event_key=event_key,
+            event_type=event_type,
+            reference=reference,
+            outcome=outcome,
+            environment=self._app_env,
+            amount_kobo=amount_kobo,
+            currency="NGN",
+            provider_transfer_id=str(raw_id) if raw_id is not None else None,
+            raw_metadata={"status": status, "event_type": event_type},
+        )
 
     def __init__(
         self,

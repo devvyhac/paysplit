@@ -19,7 +19,7 @@ from paysplit.common.logging import get_logger, scrub_value
 from paysplit.modules.auth.dependencies import public_route
 from paysplit.modules.kyc import service as kyc_service
 from paysplit.modules.webhooks.models import ProviderEvent
-from paysplit.modules.webhooks.service import ingest_payment_event
+from paysplit.modules.webhooks.service import ingest_payment_event, ingest_transfer_outcome
 
 logger = get_logger(__name__)
 
@@ -102,9 +102,7 @@ async def receive_payment_webhook(
     raw_body = await request.body()
     signature = request.headers.get("verif-hash")
 
-    payment_provider: PaymentProvider | None = getattr(
-        request.app.state, "payment_provider", None
-    )
+    payment_provider: PaymentProvider | None = getattr(request.app.state, "payment_provider", None)
     if payment_provider is None:
         raise ServiceUnavailableError(
             code="PAYMENT_PROVIDER_UNAVAILABLE",
@@ -139,8 +137,66 @@ async def receive_payment_webhook(
             raise ServiceUnavailableError(code=exc.code, message=exc.message) from exc
         raise BadRequestError(code=exc.code, message=exc.message) from exc
 
+    # A funding database consumes only its own provenance class. Simulator funding
+    # never shares a payout queue with provider-verified salary credits.
+    simulated = event.provider == "simulator" or (
+        event.provider == "flutterwave" and event.provider_reference.startswith("flutterwave:sim_")
+    )
+    expected_mode = request.app.state.settings.PAYOUT_FUNDING_MODE
+    if (expected_mode == "simulator") != simulated:
+        raise UnauthorizedError(
+            code="FUNDING_MODE_MISMATCH",
+            message="Pay-in provenance does not match this funding database.",
+        )
+
     outcome = ingest_payment_event(session, event=event)
     session.commit()
     if outcome == "duplicate":
         return {"status": "ok", "duplicate": True}
     return {"status": "ok", "duplicate": False, "outcome": outcome}
+
+
+@router.post("/transfers", dependencies=[Depends(public_route)])
+async def receive_transfer_webhook(
+    request: Request,
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Authenticate provider transfer evidence and apply it through shared settlement logic."""
+    settings = request.app.state.settings
+    if settings.PAYOUT_FUNDING_MODE != "verified_funds":
+        raise UnauthorizedError(
+            code="TRANSFER_WEBHOOK_DISABLED",
+            message="Transfer callbacks are disabled for simulator funding databases.",
+        )
+    raw_body = await request.body()
+    provider: PaymentProvider | None = getattr(request.app.state, "payment_provider", None)
+    if provider is None or not hasattr(provider, "parse_transfer_webhook"):
+        raise ServiceUnavailableError(
+            code="PAYMENT_PROVIDER_UNAVAILABLE",
+            message="Transfer callback provider is not configured.",
+        )
+    if not provider.verify_webhook_signature(
+        raw_body=raw_body, signature=request.headers.get("verif-hash")
+    ):
+        raise UnauthorizedError(
+            code="INVALID_WEBHOOK_SIGNATURE", message="Invalid webhook signature."
+        )
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BadRequestError(
+            code="INVALID_WEBHOOK_PAYLOAD", message="Webhook body must be valid JSON."
+        ) from exc
+    if not isinstance(payload, dict):
+        raise BadRequestError(
+            code="INVALID_WEBHOOK_PAYLOAD", message="Webhook JSON payload must be an object."
+        )
+    try:
+        event = provider.parse_transfer_webhook(payload=payload)
+    except PaymentProviderError as exc:
+        if exc.status_code >= 500:
+            raise ServiceUnavailableError(code=exc.code, message=exc.message) from exc
+        raise BadRequestError(code=exc.code, message=exc.message) from exc
+    outcome = ingest_transfer_outcome(session, event=event)
+    session.commit()
+    return {"status": "ok", "duplicate": outcome == "duplicate", "outcome": outcome}

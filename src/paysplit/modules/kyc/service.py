@@ -44,13 +44,17 @@ from paysplit.worker import JOB_TYPE_KYC_NOTIFICATION, enqueue_job
 _RESTRICTED_ACTION_KINDS = frozenset(item.value for item in RestrictedActionKind)
 
 
-def _latest_verification(session: Session, user_id: uuid.UUID) -> KycVerification | None:
+def _latest_verification(
+    session: Session, user_id: uuid.UUID, *, for_update: bool = False
+) -> KycVerification | None:
     stmt = (
         select(KycVerification)
         .where(KycVerification.user_id == user_id)
         .order_by(KycVerification.created_at.desc(), KycVerification.id.desc())
         .limit(1)
     )
+    if for_update:
+        stmt = stmt.with_for_update()
     return session.scalars(stmt).first()
 
 
@@ -84,7 +88,8 @@ def _to_status_response(ver: KycVerification | None) -> KycStatusResponse:
         liveness_status=ver.liveness_status,
         tier=ver.tier,
         next_action=(
-            "restart_kyc" if _can_retry_standalone_lookup(ver)
+            "restart_kyc"
+            if _can_retry_standalone_lookup(ver)
             else derive_next_action(overall, ver.identity_status, ver.liveness_status)
         ),
         failure_reason=ver.failure_reason,
@@ -129,9 +134,7 @@ def start_kyc(
 ) -> KycStatusResponse:
     """Start BVN/NIN KYC without holding DB locks during provider HTTP calls (AD-2)."""
     with session_factory() as session:
-        profile = session.scalars(
-            select(UserProfile).where(UserProfile.user_id == user.id)
-        ).first()
+        profile = session.scalars(select(UserProfile).where(UserProfile.user_id == user.id)).first()
         if profile is None:
             raise AppError(
                 status_code=422,
@@ -270,9 +273,7 @@ def submit_code(
 
     with session_factory() as session:
         ver = session.scalars(
-            select(KycVerification)
-            .where(KycVerification.id == ver_id)
-            .with_for_update()
+            select(KycVerification).where(KycVerification.id == ver_id).with_for_update()
         ).first()
         if ver is None:
             raise NotFoundError(code="KYC_NOT_FOUND", message="No KYC verification found.")
@@ -381,9 +382,7 @@ def start_liveness(
 
     with session_factory() as session:
         ver = session.scalars(
-            select(KycVerification)
-            .where(KycVerification.id == ver_id)
-            .with_for_update()
+            select(KycVerification).where(KycVerification.id == ver_id).with_for_update()
         ).first()
         if ver is None:
             raise NotFoundError(code="KYC_NOT_FOUND", message="No KYC verification found.")
@@ -528,7 +527,9 @@ def apply_webhook_event(
     return ver
 
 
-def assert_kyc_approved(session: Session, user: User, *, action: str) -> KycVerification:
+def assert_kyc_approved(
+    session: Session, user: User, *, action: str, for_update: bool = False
+) -> KycVerification:
     """Verify user is active and KYC-approved without requiring a synthetic amount (AD-9)."""
     if user.status != "active":
         raise ForbiddenError(
@@ -537,7 +538,7 @@ def assert_kyc_approved(session: Session, user: User, *, action: str) -> KycVeri
             details={"next_step": "contact_support", "action": action},
         )
 
-    ver = _latest_verification(session, user.id)
+    ver = _latest_verification(session, user.id, for_update=for_update)
     if ver is None or ver.overall_status != KycStatus.APPROVED.value:
         next_step = (
             "start_kyc"
@@ -569,6 +570,7 @@ def assert_can_disburse(
     *,
     daily_spent_kobo: int = 0,
     monthly_spent_kobo: int = 0,
+    for_update: bool = False,
 ) -> None:
     """Centralized backend eligibility & tier limit gate (INV-8, E01-REQ-07)."""
     if amount_kobo <= 0 or daily_spent_kobo < 0 or monthly_spent_kobo < 0:
@@ -590,7 +592,7 @@ def assert_can_disburse(
             details={"next_step": "contact_support", "action": action_kind},
         )
 
-    ver = _latest_verification(session, user.id)
+    ver = _latest_verification(session, user.id, for_update=for_update)
     if ver is None or ver.overall_status != KycStatus.APPROVED.value:
         next_step = (
             "start_kyc"

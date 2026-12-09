@@ -78,3 +78,17 @@ def test_alembic_database_url_falls_back_to_database_url() -> None:
         PII_ENCRYPTION_KEY=_VALID_FERNET,
     )
     assert settings.alembic_database_url == "postgresql+psycopg://u:p@localhost:5432/db"
+
+
+def test_verified_funds_requires_provider_payment_mode() -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            APP_ENV="test",
+            PAYOUT_FUNDING_MODE="verified_funds",
+            PAYMENT_PROVIDER="simulator",
+            DATABASE_URL="postgresql+psycopg://u:p@localhost:5432/db",
+            JWT_SECRET="a-very-secure-jwt-secret-key-012345",
+            BREVO_API_KEY="xkeysib-test-123456",
+            PII_ENCRYPTION_KEY=_VALID_FERNET,
+        )

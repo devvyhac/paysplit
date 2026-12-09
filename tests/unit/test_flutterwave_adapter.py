@@ -19,6 +19,47 @@ def _make_adapter(handler=None, *, app_env="test", webhook_secret="test-webhook"
     )
 
 
+def test_transfer_webhook_parses_success_without_provider_io():
+    adapter = _make_adapter()
+    event = adapter.parse_transfer_webhook(
+        payload={
+            "event": "transfer.completed",
+            "event_id": "evt-1",
+            "data": {
+                "reference": "ps_reference",
+                "status": "successful",
+                "id": 123,
+                "amount": "250.00",
+                "currency": "NGN",
+            },
+        }
+    )
+    assert event.provider == "flutterwave"
+    assert event.event_key == "evt-1"
+    assert event.reference == "ps_reference"
+    assert event.outcome == "success"
+    assert event.amount_kobo == 25_000
+    assert event.currency == "NGN"
+    assert event.provider_transfer_id == "123"
+
+
+def test_transfer_webhook_rejects_missing_reference_or_unknown_state():
+    adapter = _make_adapter()
+    for payload in (
+        {"data": {"status": "successful"}},
+        {
+            "data": {
+                "reference": "ps_reference",
+                "status": "unrecognized",
+                "amount": 100,
+                "currency": "NGN",
+            }
+        },
+    ):
+        with pytest.raises(PaymentProviderError):
+            adapter.parse_transfer_webhook(payload=payload)
+
+
 @pytest.mark.parametrize("id_type", ["bvn", "nin"])
 def test_creates_permanent_account_with_verified_identity(id_type):
     def handler(request):

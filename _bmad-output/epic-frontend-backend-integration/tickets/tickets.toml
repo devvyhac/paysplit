@@ -60,3 +60,12 @@ description = "Users can preview and confirm a split for an owned confirmed sala
 covers = ["REQ-07"]
 after = [4, 5, 6]
 refine = true
+
+[[entry]]
+id = 8
+type = "story"
+title = "Connect beneficiary disbursements and wallet-to-salary"
+description = "Users can see reserved beneficiary allocations as pending and move wallet funds to salary through the idempotent ledger API."
+covers = ["REQ-07"]
+after = [7]
+refine = true

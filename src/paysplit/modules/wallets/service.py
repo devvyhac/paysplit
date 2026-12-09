@@ -8,26 +8,35 @@ from datetime import UTC, datetime
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
-from paysplit.common.errors import ConflictError, NotFoundError
+from paysplit.common.errors import BadRequestError, ConflictError, NotFoundError
 from paysplit.common.pagination import ExistingRuleSummary, decode_cursor, encode_cursor
-from paysplit.core.ledger_rules import AccountType
+from paysplit.core.kyc_types import RestrictedActionKind
+from paysplit.core.ledger_rules import AccountType, plan_wallet_to_salary
+from paysplit.core.money import Money
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.models import User
+from paysplit.modules.collection_accounts.models import CollectionAccount
+from paysplit.modules.kyc import service as kyc_service
 from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.ledger.models import LedgerAccount
 from paysplit.modules.rules.service import destination_rule_summaries
+from paysplit.modules.splits.models import WalletSalaryRequest
 from paysplit.modules.wallets.models import Wallet
 from paysplit.modules.wallets.schemas import (
     WalletCreateRequest,
     WalletListResponse,
     WalletResponse,
+    WalletToSalaryResponse,
     WalletUpdateRequest,
 )
 from paysplit.worker import JOB_TYPE_EXECUTE_SPLIT, Job
 
 
 def _to_response(
-    wallet: Wallet, *, balance_kobo: int, existing_rule: ExistingRuleSummary | None = None,
+    wallet: Wallet,
+    *,
+    balance_kobo: int,
+    existing_rule: ExistingRuleSummary | None = None,
 ) -> WalletResponse:
     return WalletResponse(
         id=wallet.id,
@@ -295,3 +304,86 @@ def archive_wallet(
     session.commit()
     session.refresh(wallet)
     return _to_response(wallet, balance_kobo=0)
+
+
+def move_wallet_to_salary(
+    session: Session, *, user: User, wallet_id: uuid.UUID, amount_kobo: int, idempotency_key: str
+) -> WalletToSalaryResponse:
+    """Move funds once within the user's ledger; this never creates provider work."""
+    key = idempotency_key.strip()
+    if not key or len(key) > 128:
+        raise BadRequestError(
+            code="INVALID_IDEMPOTENCY_KEY", message="Provide a valid Idempotency-Key."
+        )
+    user = session.scalar(select(User).where(User.id == user.id).with_for_update())
+    existing = session.scalar(
+        select(WalletSalaryRequest).where(
+            WalletSalaryRequest.user_id == user.id, WalletSalaryRequest.idempotency_key == key
+        )
+    )
+    if existing:
+        if existing.wallet_id != wallet_id or existing.amount_kobo != amount_kobo:
+            raise ConflictError(
+                code="IDEMPOTENCY_CONFLICT", message="This key was used for a different movement."
+            )
+        session.commit()
+        return WalletToSalaryResponse(
+            wallet_id=wallet_id,
+            amount_kobo=amount_kobo,
+            ledger_transaction_id=existing.ledger_transaction_id,
+        )
+    kyc_service.assert_kyc_approved(session, user, action="wallet_to_salary", for_update=True)
+    wallet = _get_owned_active_wallet(
+        session, user_id=user.id, wallet_id=wallet_id, for_update=True
+    )
+    account = session.scalar(
+        select(CollectionAccount).where(CollectionAccount.user_id == user.id).with_for_update()
+    )
+    if account is None or account.status != "active":
+        raise ConflictError(
+            code="SALARY_ACCOUNT_UNAVAILABLE", message="An active salary account is required."
+        )
+    from paysplit.modules.splits.service import _usage
+
+    daily, monthly = _usage(session, user.id, datetime.now(UTC))
+    kyc_service.assert_can_disburse(
+        session,
+        user,
+        amount_kobo,
+        RestrictedActionKind.WALLET_TO_SALARY,
+        daily_spent_kobo=daily,
+        monthly_spent_kobo=monthly,
+        for_update=True,
+    )
+    posting = ledger_service.post_plan(
+        session,
+        plan_wallet_to_salary(
+            wallet_account_id=wallet.ledger_account_id,
+            salary_account_id=account.ledger_account_id,
+            amount=Money(amount_kobo, wallet.currency),
+            transfer_reference=f"wallet_salary:{user.id}:{key}",
+        ),
+        metadata={"user_id": str(user.id), "wallet_id": str(wallet.id), "kind": "internal"},
+    )
+    request = WalletSalaryRequest(
+        user_id=user.id,
+        wallet_id=wallet.id,
+        idempotency_key=key,
+        amount_kobo=amount_kobo,
+        ledger_transaction_id=posting.id,
+    )
+    session.add(request)
+    session.flush()
+    audit_service.record(
+        session,
+        action="wallet.moved_to_salary",
+        actor_user_id=user.id,
+        actor_role=user.role,
+        target_type="wallet",
+        target_id=str(wallet.id),
+        metadata={"amount_kobo": amount_kobo, "ledger_transaction_id": str(posting.id)},
+    )
+    session.commit()
+    return WalletToSalaryResponse(
+        wallet_id=wallet.id, amount_kobo=amount_kobo, ledger_transaction_id=posting.id
+    )

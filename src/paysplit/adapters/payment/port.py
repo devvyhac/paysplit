@@ -86,10 +86,42 @@ class SimulatedPayInEvent:
     signature: str
 
 
+@dataclass(frozen=True, slots=True)
+class TransferResult:
+    """Normalized provider transfer state; processing means outcome remains uncertain."""
+
+    reference: str
+    status: str
+    provider_transfer_id: str | None = None
+    detail: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TransferOutcomeEvent:
+    """Authenticated normalized provider transfer event."""
+
+    provider: str
+    event_key: str
+    event_type: str
+    reference: str
+    outcome: str
+    environment: str | None = None
+    amount_kobo: int | None = None
+    currency: str | None = None
+    provider_transfer_id: str | None = None
+    raw_metadata: dict[str, Any] = field(default_factory=dict)
+
+
 class PaymentProvider(Protocol):
     """Vendor-agnostic payment provider port (INV-13)."""
 
     provider_name: str
+
+    def transfer(
+        self, *, reference: str, amount_kobo: int, currency: str, routing: dict[str, str]
+    ) -> TransferResult: ...
+
+    def verify_transfer(self, *, reference: str) -> TransferResult: ...
 
     def create_virtual_account(
         self,
@@ -120,6 +152,10 @@ class PaymentProvider(Protocol):
         payload: dict[str, Any],
     ) -> PayInWebhookEvent:
         """Parse a verified pay-in webhook payload into normalized event fields."""
+        ...
+
+    def parse_transfer_webhook(self, *, payload: dict[str, Any]) -> TransferOutcomeEvent:
+        """Parse a verified provider payout callback into the normalized outcome port."""
         ...
 
     def simulate_pay_in(

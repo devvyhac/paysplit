@@ -63,3 +63,14 @@ class WalletListResponse(BaseResponse):
 
     items: list[WalletResponse]
     next_cursor: str | None = None
+
+
+class WalletToSalaryRequest(BaseRequest):
+    amount_kobo: StrictInt = Field(gt=0, le=100_000_000_000)
+
+
+class WalletToSalaryResponse(BaseResponse):
+    wallet_id: uuid.UUID
+    amount_kobo: int
+    currency: str = "NGN"
+    ledger_transaction_id: uuid.UUID
