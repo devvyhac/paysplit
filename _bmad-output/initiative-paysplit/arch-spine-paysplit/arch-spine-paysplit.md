@@ -210,6 +210,7 @@ erDiagram
 | `VerificationProvider` Port | Planned | E01 | `src/paysplit/adapters/verification/port.py` |
 | `PaymentProvider` Port | Planned | E02 | `src/paysplit/adapters/payment/port.py` |
 | `EmailProvider` Port | Planned | E05 | `src/paysplit/adapters/email/port.py` |
+| Split Execution & Disbursements | Final | E04 | [API, jobs, transfer and reconciliation contract](../tickets/epic-split-execution-disbursements/arch-epic-split-execution-disbursements/contract.yaml) |
 | Epic Tech Designs (`arch-epic`) | Deferred to epics | E01–E06 | `_bmad-output/initiative-paysplit/tickets/epic-*/arch-epic-*/` |
 
 ## Capability map
