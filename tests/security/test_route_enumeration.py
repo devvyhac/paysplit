@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from typing import Any
 
@@ -75,5 +76,17 @@ def test_every_non_public_route_enforces_auth_dependency() -> None:
             assert require_admin in dep_calls, (
                 f"Admin route {route.path} must enforce require_admin"
             )
+    finally:
+        app.state.engine.dispose()
+
+
+def test_webhook_routes_run_off_the_event_loop() -> None:
+    """Their database work is synchronous, so FastAPI must run them in its thread pool."""
+    app = create_app(make_test_settings())
+    try:
+        webhooks = [r for r in _iter_api_routes(app) if r.path.startswith("/api/v1/webhooks/")]
+        assert len(webhooks) == 3
+        for route in webhooks:
+            assert not inspect.iscoroutinefunction(route.endpoint), route.path
     finally:
         app.state.engine.dispose()

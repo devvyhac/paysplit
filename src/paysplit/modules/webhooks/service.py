@@ -2,12 +2,14 @@
 
 from datetime import UTC, datetime
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paysplit.adapters.payment.port import PayInWebhookEvent, TransferOutcomeEvent
 from paysplit.common.logging import scrub_value
 from paysplit.modules.salary.service import process_pay_in_webhook
+from paysplit.modules.splits.models import BeneficiaryTransfer
 from paysplit.modules.splits.transfers import apply_outcome
 from paysplit.modules.webhooks.models import ProviderEvent
 
@@ -55,6 +57,12 @@ def ingest_transfer_outcome(session: Session, *, event: TransferOutcomeEvent) ->
         if constraint != "uq_provider_events_provider_key":
             raise
         return "duplicate"
+    known = session.scalar(
+        select(BeneficiaryTransfer.id).where(BeneficiaryTransfer.reference == event.reference)
+    )
+    if known is None:
+        # A webhook URL shared with other projects also delivers their transfers.
+        return "ignored"
     apply_outcome(
         session,
         reference=event.reference,

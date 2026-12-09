@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import select
 from tests.conftest import make_test_settings
 from tests.fakes import FakePaymentProvider
@@ -151,10 +152,12 @@ def test_failed_payout_emails_once_and_a_retry_gets_its_own_receipt(
     ]
 
 
+@pytest.mark.parametrize("path", ["/api/v1/webhooks/transfers", "/api/v1/webhooks/payments"])
 def test_replayed_transfer_webhook_enqueues_one_receipt(
     split_api,  # noqa: F811
     pg_session_factory,
     monkeypatch,
+    path,
 ):
     client = split_api[0]
     _run_with_beneficiary(split_api, pg_session_factory, "email-webhook")
@@ -180,11 +183,7 @@ def test_replayed_transfer_webhook_enqueues_one_receipt(
     )
 
     for duplicate in (False, True):
-        response = client.post(
-            "/api/v1/webhooks/transfers",
-            content=body,
-            headers={"x-paystack-signature": signature},
-        )
+        response = client.post(path, content=body, headers={"x-paystack-signature": signature})
         assert response.status_code == 200, response.text
         assert response.json()["duplicate"] is duplicate
 
@@ -192,3 +191,24 @@ def test_replayed_transfer_webhook_enqueues_one_receipt(
         "payout_receipt",
         "salary_received",
     ]
+
+    # A shared webhook URL also delivers other projects' transfers: acknowledge, change nothing.
+    foreign, foreign_signature = FakePaymentProvider(webhook_secret=secret).build_raw_webhook(
+        payload={
+            "event": "transfer.success",
+            "data": {"id": 92, "reference": "other-project", "amount": 5, "currency": "NGN"},
+        }
+    )
+    response = client.post(
+        path, content=foreign, headers={"x-paystack-signature": foreign_signature}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["outcome"] == "ignored"
+
+    # Both routes demand a valid signature and a verified-funds database.
+    response = client.post(path, content=body, headers={"x-paystack-signature": "0" * 128})
+    assert response.json()["error"]["code"] == "INVALID_WEBHOOK_SIGNATURE"
+    client.app.state.settings = make_test_settings()  # already restored by monkeypatch
+    response = client.post(path, content=body, headers={"x-paystack-signature": signature})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "TRANSFER_WEBHOOK_DISABLED"

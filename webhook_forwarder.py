@@ -13,7 +13,7 @@ Run (from the repo root, with the project venv):
 Targets come from, in order: --target flags, WEBHOOK_FORWARD_TARGETS (comma-separated,
 read from the environment or .env), then the PaySplit default below.
 Then run `ngrok http 9000` and set the Paystack webhook URL to
-`https://<ngrok-host>/webhooks/paystack`.
+`https://<ngrok-host>/api/v1/webhooks/payments`.
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     targets = resolve_targets(args.target)
-    logger.info("Forwarding POST /webhooks/paystack to: %s", ", ".join(targets))
+    logger.info("Forwarding POST /api/v1/webhooks/payments to: %s", ", ".join(targets))
     uvicorn.run(create_app(targets), host=args.host, port=args.port, log_level="warning")
 
 
