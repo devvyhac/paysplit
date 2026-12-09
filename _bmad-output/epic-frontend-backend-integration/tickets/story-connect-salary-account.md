@@ -15,7 +15,7 @@ risk: high
 
 ## Description
 
-Eligible users can request their Flutterwave-backed salary collection account and retrieve its employer payment details.
+Eligible users can request their Paystack-backed salary collection account and retrieve its employer payment details.
 
 ## Requirements
 
@@ -65,17 +65,19 @@ Provisioning requires a verified email and approved KYC. The shared client handl
 
 - Chromium verified the restored inline Profile & Settings card against FastAPI and disposable loopback PostgreSQL with the payment fixture. Setup failure hid bank details, retry displayed the three API fields, copying matched the API account number, and reload preserved the account. The card fit the mobile viewport and the dashboard modal still loaded the account.
 
-### Flutterwave sandbox verification
+### Paystack sandbox verification
 
-1. Obtain a Nigerian Flutterwave v3 test secret key and set `FLUTTERWAVE_SECRET_KEY` in the ignored backend `.env`. Leave `FLUTTERWAVE_VIRTUAL_ACCOUNT_BANK_CODE` blank to use the provider default. See the [environment example](../../../.env.example).
-2. Set `DATABASE_URL`, `TEST_DATABASE_URL` and `DIRECT_DATABASE_URL` explicitly to disposable local PostgreSQL. Apply Alembic migrations before starting FastAPI. The provider migration preserves historical rows and halts if an existing account has active or pending provisioning with the previous provider or has stored bank details. Reconcile those accounts and incoming payments before cutover.
-3. Register a fresh sandbox user, verify email, save country Nigeria and a phone number, and complete KYC using Flutterwave-compatible sandbox identity data. Salary Account Setup discloses that clicking setup sends the approved BVN or NIN and contact details to Flutterwave. The backend sends that data to `POST /v3/virtual-account-numbers` for a permanent NGN account.
-4. Confirm the first browser POST returns 201 and active bank details. Reload and confirm GET returns the same account ID and details. Repeat POST and confirm HTTP 200 with the same account, one stored row and one upstream assignment. If Flutterwave may have accepted the request but its response could not be confirmed, PaySplit keeps the row pending to avoid assigning a second account. Reconcile the original `tx_ref` before retrying.
-5. For provider pay-ins, configure a publicly reachable HTTPS webhook ending in `/api/v1/webhooks/payments` and set the same random hash in Flutterwave and `FLUTTERWAVE_WEBHOOK_SECRET`. FastAPI checks `verif-hash`, verifies the transaction with Flutterwave, matches the original `tx_ref`, and credits the verified amount in kobo once per transaction ID.
+Paystack replaces Flutterwave as the payment provider (2026-12-09), after a Paystack test key returned an active dedicated account for `POST /customer` followed by `POST /dedicated_account` with `preferred_bank: "test-bank"` (Test Bank, NGN, `PAY-WITH-TRANSFER-RECURRING`). The earlier `feature_unavailable` blocker no longer applies to that merchant.
 
-Local Chromium against FastAPI and disposable PostgreSQL passed setup, repeat POST, reload and error handling with a payment fixture. Adapter contract tests used the Flutterwave response shape, and FastAPI integration tests verified two distinct payments to the same virtual account and replayed one transaction without a second credit. The merchant Test Mode browser check passed on 2026-12-09 using a fresh local sandbox fixture seeded with Flutterwave's documented test BVN. Flutterwave returned HTTP 200 with an active permanent account and a placeholder note instead of an account name. PaySplit initially returned HTTP 409 and held the account pending. The adapter now uses the name supplied in the request when an active Test Mode account omits its name. The rerun returned HTTP 201, displayed the three bank fields, returned the same account on GET after reload, and returned HTTP 200 on repeat POST with one stored row and one upstream assignment for that user. Funding the account and receiving a real provider webhook were outside this check. [Static NGN virtual accounts](https://developer.flutterwave.com/docs/virtual-accounts/ngn) · [Flutterwave webhook contract](https://developer.flutterwave.com/docs/webhooks)
+**Browser contract is unchanged.** `GET` and bodyless `POST /api/v1/salary-account` return the same `SalaryAccountResponse` and the same 200, 201, 403, 404, 409 and 502 behavior listed above. The only UI change is the consent sentence in `SalaryAccountDetails.tsx`, which now discloses that name, email and phone number go to Paystack. PaySplit no longer sends BVN or NIN to the provider.
 
-In a later Test Mode check, two different Flutterwave order references retrieved via the provider API returned the same account number. The database rejected the second local assignment. PaySplit now returns HTTP 409 with `PROVISIONING_OUTCOME_UNKNOWN`, records the provider order reference for reconciliation, and leaves the original account active. A PostgreSQL regression check verifies the second user cannot see the assigned account number or trigger a new assignment by retrying.
+1. Set `PAYMENT_PROVIDER=paystack`, `PAYSTACK_SECRET_KEY` (test key) and optionally `PAYSTACK_DVA_PREFERRED_BANK=test-bank` in the ignored backend `.env`. See the [environment example](../../../.env.example). Apply Alembic through `0011_paystack` against a disposable PostgreSQL database. The migration halts if an account from another real provider is active or pending.
+2. Register a fresh sandbox user, verify email, save a phone number and complete KYC. Click Set Up Salary Account.
+3. Confirm the first browser POST returns 201 with active Test Bank details. Reload and confirm GET returns the same account ID. Repeat POST and confirm HTTP 200, one stored row and one upstream assignment. PaySplit reads any existing active Paystack account for the customer before assigning, so a retry after an unconfirmed assignment cannot create a second account. A timeout or 5xx on the assignment keeps the row pending with `PROVISIONING_OUTCOME_UNKNOWN`.
+4. Paystack's `test-bank` returned the same account number (`1238598672`) for the customer used in the check. PaySplit enforces a unique account number, so a second user receives HTTP 409 `PROVISIONING_OUTCOME_UNKNOWN`. Use one sandbox user per sandbox database, or a live-mode bank, for multi-user checks.
+5. For provider pay-ins, expose `/api/v1/webhooks/payments` over HTTPS and set it as the test webhook URL in the Paystack dashboard. FastAPI verifies `x-paystack-signature` (HMAC-SHA512 of the raw body with the secret key), verifies the transaction with `GET /transaction/verify/{reference}`, matches the receiving account number, and credits the verified kobo amount once per reference. Provider-verified credits require `PAYOUT_FUNDING_MODE=verified_funds` on a dedicated database. Simulator databases reject them with `FUNDING_MODE_MISMATCH`.
+
+**Remaining verification:** The adapter contract tests and the full unit suite pass. The Chromium run against FastAPI and PostgreSQL with the real Paystack test key is pending, and the integration suite must be run against disposable local PostgreSQL.
 
 ### Previous provider verification
 

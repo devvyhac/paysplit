@@ -15,7 +15,15 @@ export interface SalaryAccount {
   updated_at: string;
 }
 
+export interface SalaryBalance {
+  ledger_account_id: string;
+  currency: string;
+  balance_kobo: number;
+}
+
 export const salaryAccountApi = {
+  balance: (signal: AbortSignal) =>
+    apiClient.get<SalaryBalance>('/salary-account/balance', { signal }),
   get: (signal: AbortSignal) => apiClient.get<SalaryAccount>('/salary-account', { signal }),
   provision: (signal: AbortSignal) =>
     apiClient.post<SalaryAccount>('/salary-account', undefined, { signal }),

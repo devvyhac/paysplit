@@ -22,6 +22,11 @@ import {
   WalletColor,
 } from '../types/paysplit';
 import apiClient from '../api/client';
+import { salaryAccountApi, salaryAccountError } from '../api/salaryAccount';
+
+export type SalaryBalanceStatus = 'loading' | 'live' | 'none' | 'unavailable';
+
+const SALARY_BALANCE_POLL_MS = 15_000;
 
 interface CreateWalletInput {
   name: string;
@@ -60,6 +65,7 @@ interface AppContextValue {
   totalInWalletsKobo: number;
   plannedAllocation: AllocationPlan;
   unreadNotificationsCount: number;
+  salaryBalanceStatus: SalaryBalanceStatus;
   // Auth
   setAuth: (user: UserProfile, isAuthenticated?: boolean) => void;
   logout: () => Promise<void>;
@@ -110,6 +116,53 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     savePersistedState(state);
   }, [state]);
+
+  const [salaryBalanceStatus, setSalaryBalanceStatus] = useState<SalaryBalanceStatus>('loading');
+  const liveSession = state.isAuthenticated && !state.isDemoSession;
+  const userId = state.user.id;
+
+  // The ledger is the source of truth for the salary balance of a real session.
+  useEffect(() => {
+    if (!liveSession) return;
+    let controller: AbortController | null = null;
+    let active = true;
+    const load = async () => {
+      controller?.abort();
+      controller = new AbortController();
+      try {
+        const data = await salaryAccountApi.balance(controller.signal);
+        if (!active || !Number.isSafeInteger(data.balance_kobo)) {
+          if (active) setSalaryBalanceStatus('unavailable');
+          return;
+        }
+        setState((prev) =>
+          prev.salaryBalanceKobo === data.balance_kobo
+            ? prev
+            : { ...prev, salaryBalanceKobo: data.balance_kobo }
+        );
+        setSalaryBalanceStatus('live');
+      } catch (error) {
+        if (!active || controller?.signal.aborted) return;
+        if (salaryAccountError(error).code === 'COLLECTION_ACCOUNT_NOT_FOUND') {
+          setState((prev) => (prev.salaryBalanceKobo === 0 ? prev : { ...prev, salaryBalanceKobo: 0 }));
+          setSalaryBalanceStatus('none');
+        } else {
+          setSalaryBalanceStatus('unavailable');
+        }
+      }
+    };
+    setSalaryBalanceStatus('loading');
+    void load();
+    const timer = window.setInterval(() => void load(), SALARY_BALANCE_POLL_MS);
+    const onFocus = () => void load();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      active = false;
+      controller?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [liveSession, userId]);
 
   const totalInWalletsKobo = useMemo(
     () => state.wallets.reduce((sum, w) => sum + w.balanceKobo, 0),
@@ -545,6 +598,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     totalInWalletsKobo,
     plannedAllocation,
     unreadNotificationsCount,
+    salaryBalanceStatus,
     setAuth,
     logout,
     resetDemoData,

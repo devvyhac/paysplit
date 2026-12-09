@@ -145,7 +145,7 @@ export const SalaryAccountDetails: React.FC<SalaryAccountDetailsProps> = ({ demo
           <p role="status" className="text-sm text-slate-700">{accountMessages[view.kind]}</p>
           {canProvision && (
             <p className="text-sm text-slate-700">
-              If a payment partner opens your account, continuing authorizes sharing your verified BVN or NIN and contact details with that partner.
+              Continuing shares your name, email address and phone number with Paystack, our payment partner, to open your salary account.
             </p>
           )}
           {(canProvision || canRefresh) && (

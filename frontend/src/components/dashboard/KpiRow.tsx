@@ -9,7 +9,8 @@ interface KpiRowProps {
 }
 
 export const KpiRow: React.FC<KpiRowProps> = ({ onOpenAccountDetails }) => {
-  const { state, totalInWalletsKobo, plannedAllocation } = useAppState();
+  const { state, totalInWalletsKobo, plannedAllocation, salaryBalanceStatus } = useAppState();
+  const balanceUnavailable = !state.isDemoSession && salaryBalanceStatus === 'unavailable';
   const [hideBalance, setHideBalance] = useState(false);
 
   const activeRulesCount = state.rules.filter((r) => r.status === 'ACTIVE').length;
@@ -42,7 +43,9 @@ export const KpiRow: React.FC<KpiRowProps> = ({ onOpenAccountDetails }) => {
           <p className="text-xs font-medium text-slate-600">Salary Account Balance</p>
           <div className="mt-2.5 flex items-center gap-3">
             <span className="text-3xl font-bold tracking-tight text-slate-900">
-              {hideBalance ? '₦••••••' : formatKobo(state.salaryBalanceKobo)}
+              {balanceUnavailable
+                ? 'Balance unavailable'
+                : hideBalance ? '₦••••••' : formatKobo(state.salaryBalanceKobo)}
             </span>
             <button
               type="button"
