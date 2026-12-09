@@ -494,7 +494,7 @@ export const AuthPage: React.FC = () => {
             <div className="mt-6 space-y-3">
               {[
                 'Priority-ordered fixed & percentage split rules',
-                'Dedicated Providus / Paystack Virtual Account',
+                'Dedicated Flutterwave Virtual Account',
                 'BVN & NIN verified automated disbursements',
               ].map((item) => (
                 <div key={item} className="flex items-start gap-2 text-xs text-slate-700">

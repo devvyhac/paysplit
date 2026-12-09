@@ -30,7 +30,7 @@ class VirtualAccountResult:
     """Normalized dedicated virtual account provisioned by a payment provider."""
 
     provider: str
-    provider_customer_id: str
+    provider_customer_id: str | None
     provider_account_id: str
     account_number: str
     bank_name: str
@@ -52,6 +52,7 @@ class PayInWebhookEvent:
     paid_at: datetime
     is_confirmed_pay_in: bool
     raw_metadata: dict[str, Any] = field(default_factory=dict)
+    account_reference: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,8 +99,10 @@ class PaymentProvider(Protocol):
         first_name: str,
         last_name: str,
         phone: str | None = None,
+        account_reference: str | None = None,
+        identity: tuple[str, str] | None = None,
     ) -> VirtualAccountResult:
-        """Create or fetch a provider customer and assign a dedicated virtual account."""
+        """Provision a permanent virtual account."""
         ...
 
     def verify_webhook_signature(
@@ -108,7 +111,7 @@ class PaymentProvider(Protocol):
         raw_body: bytes,
         signature: str | None,
     ) -> bool:
-        """Verify provider webhook HMAC signature against raw request bytes."""
+        """Verify the provider webhook credential."""
         ...
 
     def parse_pay_in_webhook(

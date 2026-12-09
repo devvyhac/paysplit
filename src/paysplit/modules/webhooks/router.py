@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from paysplit.adapters.payment.port import PaymentProvider, PaymentProviderError
 from paysplit.adapters.verification.router import VerificationRouter
@@ -97,9 +98,9 @@ async def receive_payment_webhook(
     request: Request,
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Verify Paystack HMAC-SHA512 signature, dedupe event, and process salary pay-in."""
+    """Authenticate Flutterwave callbacks, verify transactions, and process salary pay-in."""
     raw_body = await request.body()
-    signature = request.headers.get("X-Paystack-Signature")
+    signature = request.headers.get("verif-hash")
 
     payment_provider: PaymentProvider | None = getattr(
         request.app.state, "payment_provider", None
@@ -111,7 +112,7 @@ async def receive_payment_webhook(
         )
 
     if not payment_provider.verify_webhook_signature(raw_body=raw_body, signature=signature):
-        logger.warning("Rejected payment webhook with invalid HMAC signature")
+        logger.warning("Rejected payment webhook with invalid secret hash")
         raise UnauthorizedError(
             code="INVALID_WEBHOOK_SIGNATURE",
             message="Invalid webhook signature.",
@@ -132,11 +133,13 @@ async def receive_payment_webhook(
         )
 
     try:
-        event = payment_provider.parse_pay_in_webhook(payload=payload)
+        event = await run_in_threadpool(payment_provider.parse_pay_in_webhook, payload=payload)
     except PaymentProviderError as exc:
+        if exc.status_code >= 500:
+            raise ServiceUnavailableError(code=exc.code, message=exc.message) from exc
         raise BadRequestError(code=exc.code, message=exc.message) from exc
 
-    safe_payload = scrub_value(payload)
+    safe_payload = scrub_value(event.raw_metadata)
     provider_event = ProviderEvent(
         provider=event.provider,
         event_key=event.event_key,

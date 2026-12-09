@@ -46,12 +46,12 @@ class Settings(BaseSettings):
     DIDIT_WORKFLOW_ID: str = ""
     DIDIT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
 
-    # Payments (Paystack)
-    PAYSTACK_SECRET_KEY: str = ""
-    PAYSTACK_WEBHOOK_SECRET: str = ""
-    PAYSTACK_BASE_URL: str = "https://api.paystack.co"
-    PAYSTACK_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
-    PAYSTACK_DVA_PREFERRED_BANK: str = "test-bank"
+    # Payments (Flutterwave)
+    FLUTTERWAVE_SECRET_KEY: str = ""
+    FLUTTERWAVE_WEBHOOK_SECRET: str = ""
+    FLUTTERWAVE_BASE_URL: str = "https://api.flutterwave.com/v3"
+    FLUTTERWAVE_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0)
+    FLUTTERWAVE_VIRTUAL_ACCOUNT_BANK_CODE: str = ""
 
     # Email (Brevo)
     BREVO_API_KEY: str = Field(min_length=1)

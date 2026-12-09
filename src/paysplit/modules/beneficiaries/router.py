@@ -128,7 +128,7 @@ def update_beneficiary(
     user: User = Depends(require_verified_email),
     db: Session = Depends(get_db),
 ) -> BeneficiaryResponse:
-    """Update a beneficiary; re-resolves via Paystack if bank_code or account_number changes."""
+    """Update a beneficiary; re-resolves via Flutterwave if bank_code or account_number changes."""
     db.expunge(user)
     db.rollback()
     return service.update_beneficiary(

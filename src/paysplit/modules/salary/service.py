@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -37,12 +39,24 @@ def process_pay_in_webhook(
     if existing is not None:
         return "duplicate"
 
-    collection_account = session.scalars(
-        select(CollectionAccount).where(
-            CollectionAccount.account_number == event.account_number,
-            CollectionAccount.status == "active",
-        )
-    ).first()
+    accounts = select(CollectionAccount).where(
+        CollectionAccount.provider == event.provider,
+        CollectionAccount.status == "active",
+        CollectionAccount.currency == event.currency,
+    )
+    if event.account_reference:
+        try:
+            account_id = UUID(hex=event.account_reference.removeprefix("paysplit-salary-"))
+        except ValueError:
+            return "ignored"
+        if event.account_reference != f"paysplit-salary-{account_id.hex}":
+            return "ignored"
+        accounts = accounts.where(CollectionAccount.id == account_id)
+    elif event.account_number:
+        accounts = accounts.where(CollectionAccount.account_number == event.account_number)
+    else:
+        return "ignored"
+    collection_account = session.scalars(accounts).first()
 
     safe_meta = scrub_value(event.raw_metadata)
     raw_metadata = safe_meta if isinstance(safe_meta, dict) else {}
@@ -89,7 +103,7 @@ def process_pay_in_webhook(
         ledger_transaction_id=None,
         provider=event.provider,
         provider_reference=event.provider_reference,
-        account_number=event.account_number,
+        account_number=collection_account.account_number,
         amount_kobo=event.amount_kobo,
         currency=event.currency,
         status="credited",

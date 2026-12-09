@@ -45,7 +45,7 @@ class CollectionAccount(TimestampMixin, Base):
         nullable=False,
         unique=True,
     )
-    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="paystack")
+    provider: Mapped[str] = mapped_column(String(32), nullable=False, default="flutterwave")
     provider_customer_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     provider_account_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     account_number: Mapped[str | None] = mapped_column(String(32), nullable=True)

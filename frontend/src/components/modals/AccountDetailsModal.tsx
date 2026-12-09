@@ -6,7 +6,7 @@ import type { SalaryAccount } from '../../api/salaryAccount';
 import { ModalShell } from './ModalShell';
 
 type AccountView =
-  | { kind: 'loading' | 'missing' | 'pending' | 'failed' | 'load-error' | 'setup-error' | 'kyc' | 'email' }
+  | { kind: 'loading' | 'missing' | 'pending' | 'needs-review' | 'failed' | 'load-error' | 'setup-error' | 'kyc' | 'email' }
   | { kind: 'active'; number: string; name: string; bank: string };
 
 function accountView(account: SalaryAccount): AccountView {
@@ -14,6 +14,7 @@ function accountView(account: SalaryAccount): AccountView {
       account.account_name?.trim() && account.bank_name?.trim()) {
     return { kind: 'active', number: account.account_number, name: account.account_name, bank: account.bank_name };
   }
+  if (account.status === 'pending' && account.last_error) return { kind: 'needs-review' };
   if (account.status === 'pending' || account.status === 'failed') return { kind: account.status };
   return { kind: 'load-error' };
 }
@@ -21,6 +22,7 @@ function accountView(account: SalaryAccount): AccountView {
 function errorView(error: unknown, provision: boolean): AccountView {
   const { status, code } = salaryAccountError(error);
   if (!provision && status === 404 && code === 'COLLECTION_ACCOUNT_NOT_FOUND') return { kind: 'missing' };
+  if (provision && status === 409 && code === 'PROVISIONING_OUTCOME_UNKNOWN') return { kind: 'needs-review' };
   if (provision && status === 409 && code === 'PROVISIONING_IN_PROGRESS') return { kind: 'pending' };
   if (provision && status === 403 && code === 'KYC_REQUIRED') return { kind: 'kyc' };
   if (provision && status === 403 && code === 'EMAIL_NOT_VERIFIED') return { kind: 'email' };
@@ -32,6 +34,7 @@ const accountMessages = {
   loading: 'Loading your salary account…',
   missing: 'Set up a salary account to get the bank details your employer needs for transfers.',
   pending: 'Your salary account setup is in progress.',
+  'needs-review': 'Flutterwave could not confirm your setup. Contact support before trying again.',
   failed: 'Salary account setup failed. Please try again.',
   'load-error': 'Could not load your salary account. Please reload to try again.',
   'setup-error': 'Could not complete salary account setup. Please try again.',
@@ -81,7 +84,7 @@ export const AccountDetailsModal: React.FC<{ onClose: () => void; demo: boolean 
   };
 
   const canProvision = view.kind === 'missing' || view.kind === 'failed' || view.kind === 'setup-error';
-  const canRefresh = view.kind === 'pending' || view.kind === 'load-error' || view.kind === 'email';
+  const canRefresh = view.kind === 'pending' || view.kind === 'needs-review' || view.kind === 'load-error' || view.kind === 'email';
 
   return (
     <ModalShell open onClose={onClose} title="Salary Account">
@@ -119,6 +122,11 @@ export const AccountDetailsModal: React.FC<{ onClose: () => void; demo: boolean 
       ) : (
         <div className="space-y-4" aria-busy={busy}>
           <p role="status" className="text-sm text-slate-700">{accountMessages[view.kind]}</p>
+          {canProvision && (
+            <p className="text-sm text-slate-700">
+              By continuing, you agree to share your verified BVN or NIN and contact details with Flutterwave to open this account.
+            </p>
+          )}
           {(canProvision || canRefresh) && (
             <button
               type="button"

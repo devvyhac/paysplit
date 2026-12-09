@@ -34,13 +34,14 @@ def provision_salary_account(
     user: User = Depends(require_verified_email),
     db: Session = Depends(get_db),
 ) -> SalaryAccountResponse:
-    """Idempotently provision a Paystack virtual Salary Collection Account."""
+    """Idempotently provision a Flutterwave virtual Salary Collection Account."""
     db.expunge(user)
     db.rollback()
     result, created = service.provision_collection_account(
         _session_factory(request),
         payment_provider=_payment_provider(request),
         user=user,
+        pii_encryption_key=request.app.state.settings.PII_ENCRYPTION_KEY,
         ip_address=_client_ip(request),
     )
     response.status_code = 201 if created else 200

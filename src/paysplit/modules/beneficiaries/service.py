@@ -239,7 +239,7 @@ def update_beneficiary(
     payload: BeneficiaryUpdateRequest,
     ip_address: str | None = None,
 ) -> BeneficiaryResponse:
-    """Update beneficiary; re-resolve via Paystack if bank_code or account_number changes."""
+    """Update beneficiary; re-resolve via Flutterwave if bank_code or account_number changes."""
     with session_factory() as session:
         existing = _get_owned_active_beneficiary(
             session,

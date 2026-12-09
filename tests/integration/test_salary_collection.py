@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
+import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -12,6 +14,7 @@ from tests.conftest import make_test_settings
 from tests.fakes import FakePaymentProvider
 
 from paysplit.adapters.email.port import EmailMessage, EmailSendResult
+from paysplit.adapters.payment.flutterwave import FlutterwavePaymentAdapter
 from paysplit.common.security import create_access_token, encrypt_pii, hash_password
 from paysplit.core.kyc_types import KycStatus, StepStatus
 from paysplit.main import create_app
@@ -110,7 +113,7 @@ def test_provision_and_get_salary_account_idempotent(
             assert first_resp.status_code == 201
             body1 = first_resp.json()
             assert body1["status"] == "active"
-            assert body1["provider"] == "paystack"
+            assert body1["provider"] == "flutterwave"
             assert len(body1["account_number"]) == 10
             assert body1["bank_name"] == "Wema Bank"
             assert body1["currency"] == "NGN"
@@ -211,8 +214,8 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
             # 1. Invalid signature -> 401 before JSON parsing or ProviderEvent write
             bad_sig_resp = client.post(
                 "/api/v1/webhooks/payments",
-                content=b'{"event":"charge.success"}',
-                headers={"X-Paystack-Signature": "invalid-sig"},
+                content=b'{"event":"charge.completed"}',
+                headers={"verif-hash": "invalid-sig"},
             )
             assert bad_sig_resp.status_code == 401
             assert bad_sig_resp.json()["error"]["code"] == "INVALID_WEBHOOK_SIGNATURE"
@@ -271,14 +274,18 @@ def test_payment_webhook_signature_dedupe_known_and_unknown_pay_in(
             assert verification.computed_balance == 600_000_00
 
             credited = session.scalars(
-                select(SalaryPayment).where(SalaryPayment.provider_reference == "ref_salary_001")
+                select(SalaryPayment).where(
+                    SalaryPayment.provider_reference == "flutterwave:sim_ref_salary_001"
+                )
             ).first()
             assert credited is not None
             assert credited.status == "credited"
             assert credited.user_id == user.id
 
             unmatched = session.scalars(
-                select(SalaryPayment).where(SalaryPayment.provider_reference == "ref_unknown_001")
+                select(SalaryPayment).where(
+                    SalaryPayment.provider_reference == "flutterwave:sim_ref_unknown_001"
+                )
             ).first()
             assert unmatched is not None
             assert unmatched.status == "unmatched"
@@ -347,9 +354,7 @@ def test_concurrent_five_thread_webhook_replay_single_credit(
             payment_count = session.scalar(select(func.count()).select_from(SalaryPayment))
             tx_count = session.scalar(select(func.count()).select_from(LedgerTransaction))
             job_count = session.scalar(
-                select(func.count())
-                .select_from(Job)
-                .where(Job.job_type == JOB_TYPE_EXECUTE_SPLIT)
+                select(func.count()).select_from(Job).where(Job.job_type == JOB_TYPE_EXECUTE_SPLIT)
             )
             assert payment_count == 1
             assert tx_count == 1
@@ -361,3 +366,114 @@ def test_concurrent_five_thread_webhook_replay_single_credit(
             assert verification.computed_balance == 450_000_00
     finally:
         app.state.engine.dispose()
+
+
+def test_flutterwave_verified_transfers_credit_same_account_once_per_transaction(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    user = _create_user(pg_session_factory, email="flutterwave@example.com")
+    headers = _auth_headers(user, settings.JWT_SECRET)
+    request_reference = None
+    provision_count = 0
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        nonlocal request_reference, provision_count
+        if request.method == "POST":
+            provision_count += 1
+            body = json.loads(request.content)
+            assert body["bvn"] == "12345678901"
+            request_reference = body["tx_ref"]
+            data = {
+                "account_number": "0123456789",
+                "account_name": "Ada Okafor",
+                "bank_name": "Flutterwave MFB",
+                "order_ref": "URF_example",
+            }
+        else:
+            transaction_id = int(request.url.path.split("/")[-2])
+            data = {
+                "id": transaction_id,
+                "tx_ref": request_reference,
+                "status": "successful",
+                "currency": "NGN",
+                "payment_type": "bank_transfer",
+                "amount": "102.57",
+            }
+        return httpx.Response(200, json={"status": "success", "data": data})
+
+    with httpx.Client(transport=httpx.MockTransport(transport)) as upstream:
+        app.state.payment_provider = FlutterwavePaymentAdapter(
+            secret_key="FLWSECK_TEST-fixture",
+            webhook_secret="test-hash",
+            client=upstream,
+        )
+        with TestClient(app) as client:
+            first = client.post("/api/v1/salary-account", headers=headers)
+            assert first.status_code == 201
+            details = first.json()
+            assert details["provider"] == "flutterwave"
+            repeated = client.post("/api/v1/salary-account", headers=headers)
+            assert repeated.status_code == 200
+            assert repeated.json() == details
+            assert provision_count == 1
+
+            for transaction_id in [1001, 1001, 1002]:
+                response = client.post(
+                    "/api/v1/webhooks/payments",
+                    headers={"verif-hash": "test-hash"},
+                    json={
+                        "event": "charge.completed",
+                        "data": {
+                            "id": transaction_id,
+                            "tx_ref": request_reference,
+                            "status": "successful",
+                            "currency": "NGN",
+                            "payment_type": "bank_transfer",
+                            "amount": 1,
+                        },
+                    },
+                )
+                assert response.status_code == 200
+            assert response.json()["outcome"] == "credited"
+
+    with pg_session_factory() as session:
+        payments = session.scalars(select(SalaryPayment)).all()
+        assert len(payments) == 2
+        assert all(p.collection_account_id.hex == details["id"].replace("-", "") for p in payments)
+        assert all(p.account_number == "0123456789" and p.amount_kobo == 10257 for p in payments)
+        ledger = session.scalar(select(LedgerAccount).where(LedgerAccount.user_id == user.id))
+        assert verify_account(session, account_id=ledger.id).computed_balance == 20514
+
+
+def test_flutterwave_timeout_stays_pending_without_second_assignment(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    settings = make_test_settings()
+    app = create_app(settings)
+    user = _create_user(pg_session_factory, email="flutterwave-timeout@example.com")
+    headers = _auth_headers(user, settings.JWT_SECRET)
+    calls = 0
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("Provider did not reply", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(timeout)) as upstream:
+        app.state.payment_provider = FlutterwavePaymentAdapter(
+            secret_key="FLWSECK_TEST-fixture",
+            client=upstream,
+        )
+        with TestClient(app) as client:
+            for _ in range(2):
+                response = client.post("/api/v1/salary-account", headers=headers)
+                assert response.status_code == 409
+                assert response.json()["error"]["code"] == "PROVISIONING_OUTCOME_UNKNOWN"
+
+            account = client.get("/api/v1/salary-account", headers=headers).json()
+            assert account["status"] == "pending"
+            assert account["account_number"] is None
+            assert account["last_error"]
+            assert calls == 1

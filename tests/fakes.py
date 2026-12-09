@@ -9,7 +9,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
+from paysplit.adapters.payment.flutterwave import FlutterwavePaymentAdapter
 from paysplit.adapters.payment.port import (
     BankInfo,
     PayInWebhookEvent,
@@ -197,12 +197,12 @@ class FakeVerificationAdapter:
 class FakePaymentProvider:
     """Deterministic in-memory PaymentProvider for unit and integration tests."""
 
-    provider_name: str = "paystack"
+    provider_name: str = "flutterwave"
 
     def __init__(
         self,
         *,
-        webhook_secret: str = "test-paystack-webhook-secret",
+        webhook_secret: str = "test-flutterwave-webhook-secret",
         fail_on_create: bool = False,
         fail_on_banks: bool = False,
         fail_on_resolve: bool = False,
@@ -215,8 +215,8 @@ class FakePaymentProvider:
         self.fail_on_resolve = fail_on_resolve
         self.invalid_accounts = invalid_accounts or {"0000000000"}
         self.calls: list[str] = []
-        self._delegate = PaystackPaymentAdapter(
-            secret_key=webhook_secret,
+        self._delegate = FlutterwavePaymentAdapter(
+            secret_key="",
             webhook_secret=webhook_secret,
             app_env=app_env,
         )
@@ -229,12 +229,14 @@ class FakePaymentProvider:
         first_name: str,
         last_name: str,
         phone: str | None = None,
+        account_reference: str | None = None,
+        identity: tuple[str, str] | None = None,
     ) -> VirtualAccountResult:
         self.calls.append("create_virtual_account")
         if self.fail_on_create:
             raise PaymentProviderError(
                 code="PAYMENT_PROVIDER_ERROR",
-                message="Simulated Paystack DVA failure.",
+                message="Simulated Flutterwave DVA failure.",
                 status_code=502,
                 retryable=True,
             )
@@ -292,7 +294,7 @@ class FakePaymentProvider:
         if self.fail_on_banks:
             raise PaymentProviderError(
                 code="PAYMENT_PROVIDER_ERROR",
-                message="Simulated Paystack bank list outage.",
+                message="Simulated Flutterwave bank list outage.",
                 status_code=502,
                 retryable=True,
             )
@@ -312,7 +314,7 @@ class FakePaymentProvider:
         if self.fail_on_resolve:
             raise PaymentProviderError(
                 code="PAYMENT_PROVIDER_ERROR",
-                message="Simulated Paystack resolve outage.",
+                message="Simulated Flutterwave resolve outage.",
                 status_code=502,
                 retryable=True,
             )

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from paysplit.adapters.payment.port import PaymentProvider, PaymentProviderError
 from paysplit.common.errors import AppError, ConflictError, NotFoundError
 from paysplit.common.logging import scrub_string
+from paysplit.common.security import decrypt_pii
 from paysplit.core.ledger_rules import AccountType
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.models import User
@@ -40,34 +41,47 @@ def provision_collection_account(
     *,
     payment_provider: PaymentProvider,
     user: User,
+    pii_encryption_key: str,
     ip_address: str | None = None,
 ) -> tuple[SalaryAccountResponse, bool]:
-    """Provision a Paystack virtual account in two lock-free transactions (AD-2, AD-9).
+    """Provision a Flutterwave virtual account in two lock-free transactions (AD-2, AD-9).
 
     Returns (SalaryAccountResponse, created) where created=True maps to HTTP 201 and
     created=False maps to HTTP 200 when an active account already exists.
     """
     with session_factory() as session:
-        kyc_service.assert_kyc_approved(
+        verification = kyc_service.assert_kyc_approved(
             session,
             user,
             action="provision_collection_account",
         )
 
         existing = session.scalars(
-            select(CollectionAccount)
-            .where(CollectionAccount.user_id == user.id)
-            .with_for_update()
+            select(CollectionAccount).where(CollectionAccount.user_id == user.id).with_for_update()
         ).first()
 
-        if existing is not None:
-            if existing.status == "active":
-                return _to_response(existing), False
-            if existing.status == "pending":
+        if existing is not None and existing.status == "active":
+            return _to_response(existing), False
+        if existing is not None and existing.status == "pending":
+            if existing.last_error:
                 raise ConflictError(
-                    code="PROVISIONING_IN_PROGRESS",
-                    message="Salary collection account provisioning is already in progress.",
+                    code="PROVISIONING_OUTCOME_UNKNOWN",
+                    message=existing.last_error,
                 )
+            raise ConflictError(
+                code="PROVISIONING_IN_PROGRESS",
+                message="Salary collection account provisioning is already in progress.",
+            )
+
+        # Use the approved verification and decrypt only for the provider call.
+        identity = (
+            verification.id_type,
+            decrypt_pii(verification.identifier_encrypted, pii_encryption_key),
+        )
+        profile = session.scalars(select(UserProfile).where(UserProfile.user_id == user.id)).first()
+        phone = profile.phone if profile is not None else None
+        if existing is not None:
+            existing.provider = payment_provider.provider_name
             existing.status = "pending"
             existing.last_error = None
             session.commit()
@@ -102,10 +116,6 @@ def provision_collection_account(
                     message="Salary collection account provisioning is already in progress.",
                 ) from exc
 
-        profile = session.scalars(
-            select(UserProfile).where(UserProfile.user_id == user.id)
-        ).first()
-        phone = profile.phone if profile is not None else None
         user_id = user.id
         user_role = user.role
         email = user.email
@@ -119,17 +129,25 @@ def provision_collection_account(
             first_name=first_name,
             last_name=last_name,
             phone=phone,
+            account_reference=f"paysplit-salary-{account_id.hex}",
+            identity=identity,
         )
     except PaymentProviderError as exc:
+        uncertain = exc.code == "PROVISIONING_OUTCOME_UNKNOWN"
         scrubbed = scrub_string(exc.message)[:1000]
         with session_factory() as session:
             acct_row = session.get(CollectionAccount, account_id)
             if acct_row is not None and acct_row.status == "pending":
-                acct_row.status = "failed"
+                if not uncertain:
+                    acct_row.status = "failed"
                 acct_row.last_error = scrubbed
                 audit_service.record(
                     session,
-                    action="collection_account.provision_failed",
+                    action=(
+                        "collection_account.provision_unconfirmed"
+                        if uncertain
+                        else "collection_account.provision_failed"
+                    ),
                     actor_user_id=user_id,
                     actor_role=user_role,
                     target_type="collection_account",
@@ -141,6 +159,8 @@ def provision_collection_account(
                     },
                 )
                 session.commit()
+        if uncertain:
+            raise ConflictError(code=exc.code, message=scrubbed) from exc
         raise AppError(
             status_code=502,
             code="PAYMENT_PROVIDER_ERROR",
@@ -150,9 +170,7 @@ def provision_collection_account(
 
     with session_factory() as session:
         acct_row = session.scalars(
-            select(CollectionAccount)
-            .where(CollectionAccount.id == account_id)
-            .with_for_update()
+            select(CollectionAccount).where(CollectionAccount.id == account_id).with_for_update()
         ).first()
         if acct_row is None:
             raise NotFoundError(

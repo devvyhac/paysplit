@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from paysplit.adapters.email.brevo import BrevoEmailProvider
-from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
+from paysplit.adapters.payment.flutterwave import FlutterwavePaymentAdapter
 from paysplit.adapters.verification.didit import DiditVerificationAdapter
 from paysplit.adapters.verification.router import VerificationRouter
 from paysplit.common.config import Settings, get_settings
@@ -88,12 +88,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout_seconds=resolved_settings.DIDIT_TIMEOUT_SECONDS,
     )
     app.state.verification_router = VerificationRouter({"NG": didit_adapter})
-    app.state.payment_provider = PaystackPaymentAdapter(
-        secret_key=resolved_settings.PAYSTACK_SECRET_KEY,
-        webhook_secret=resolved_settings.PAYSTACK_WEBHOOK_SECRET,
-        base_url=resolved_settings.PAYSTACK_BASE_URL,
-        timeout_seconds=resolved_settings.PAYSTACK_TIMEOUT_SECONDS,
-        preferred_bank=resolved_settings.PAYSTACK_DVA_PREFERRED_BANK,
+    app.state.payment_provider = FlutterwavePaymentAdapter(
+        secret_key=resolved_settings.FLUTTERWAVE_SECRET_KEY,
+        webhook_secret=resolved_settings.FLUTTERWAVE_WEBHOOK_SECRET,
+        base_url=resolved_settings.FLUTTERWAVE_BASE_URL,
+        timeout_seconds=resolved_settings.FLUTTERWAVE_TIMEOUT_SECONDS,
+        virtual_account_bank_code=resolved_settings.FLUTTERWAVE_VIRTUAL_ACCOUNT_BANK_CODE,
         app_env=resolved_settings.APP_ENV,
     )
 
