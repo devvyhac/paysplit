@@ -387,7 +387,10 @@ def test_openapi_types(api):
                 "$ref": "#/components/schemas/ErrorEnvelope",
             }
     assert set(schema["components"]["schemas"]["ErrorBody"]["required"]) == {
-        "code", "message", "details", "request_id",
+        "code",
+        "message",
+        "details",
+        "request_id",
     }
 
 

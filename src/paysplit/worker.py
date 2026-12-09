@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import threading
 import time
 import uuid
@@ -470,6 +471,12 @@ def _process_split_job(
                     retry_session.commit()
 
 
+_DEFINITE_FAILURE_CODES = frozenset(
+    {"INVALID_BANK_ACCOUNT", "INVALID_TRANSFER", "PAYMENT_PROVIDER_NOT_CONFIGURED"}
+)
+_MAX_NOT_FOUND_VERIFIES = 3
+
+
 def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, provider: Any) -> None:
     """Dispatch/verify outside DB transactions; ambiguous results remain reserved."""
     from paysplit.common.errors import AppError
@@ -511,16 +518,20 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
             session.commit()
             return
         funding_mode = session.get(FundingMode, 1)
+        expected = (
+            ("simulator", "simulated", "simulator"),
+            ("verified_funds", "provider_verified", "paystack"),
+        )
         if (
             funding_mode is None
-            or funding_mode.mode != "simulator"
-            or transfer.funding_provenance != "simulated"
-            or transfer.provider != "simulator"
+            or (funding_mode.mode, transfer.funding_provenance, transfer.provider) not in expected
+            or provider is None
+            or getattr(provider, "provider_name", None) != transfer.provider
         ):
             if db_job:
                 db_job.status = "dead_letter"
                 db_job.locked_at = None
-                db_job.last_error = "No verified-funds payout adapter is configured"
+                db_job.last_error = "No payout adapter is configured for this transfer"
             session.add(
                 TransferAttempt(
                     transfer_id=transfer.id,
@@ -531,6 +542,22 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
             )
             session.commit()
             return
+        provider_name = transfer.provider
+        provider_env = transfer.provider_environment
+        amount_kobo = transfer.amount_kobo
+        currency = transfer.currency
+        routing: dict[str, str] = {}
+        if provider_name != "simulator":
+            from paysplit.common.config import get_settings
+            from paysplit.common.security import decrypt_pii
+
+            key = get_settings().PII_ENCRYPTION_KEY
+            snapshot = json.loads(decrypt_pii(transfer.routing_snapshot_encrypted, key))
+            routing = {
+                "bank_code": snapshot["bank_code"],
+                "account_name": snapshot["account_name"],
+                "account_number": decrypt_pii(snapshot["account_number_encrypted"], key),
+            }
         reference = transfer.reference
         # A recovered dispatch job that already crossed the submission boundary
         # verifies by stable reference; it never blindly submits again.
@@ -578,7 +605,10 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
                     session,
                     reference=transfer.reference,
                     outcome="failed",
-                    source_provider="simulator",
+                    source_provider=provider_name,
+                    source_environment=provider_env,
+                    amount_kobo=amount_kobo,
+                    currency=currency,
                 )
                 if db_job:
                     db_job.status = "completed"
@@ -596,22 +626,41 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
         )
         session.commit()
     result = None
+    error = None
     try:
         if not verify_only:
             result = provider.transfer(
                 reference=reference,
-                amount_kobo=transfer.amount_kobo,
-                currency=transfer.currency,
-                routing={},
+                amount_kobo=amount_kobo,
+                currency=currency,
+                routing=routing,
             )
         else:
             result = provider.verify_transfer(reference=reference)
         status = result.status
-        error = None
+        if status == "failed" and result.detail:
+            error = result.detail[:240]
     except TimeoutError:
         status, error = "processing", "timeout after provider acceptance"
     except Exception as exc:
+        code = getattr(exc, "code", "")
         status, error = "processing", scrub_string(f"{type(exc).__name__}: {exc}")[:240]
+        if code in _DEFINITE_FAILURE_CODES and not verify_only:
+            # The provider refused before accepting anything, so the reservation is released.
+            status = "failed"
+        elif code == "TRANSFER_NOT_FOUND" and verify_only:
+            with session_factory() as check:
+                verifies = check.scalar(
+                    select(func.count())
+                    .select_from(TransferAttempt)
+                    .where(
+                        TransferAttempt.transfer_id == transfer_id,
+                        TransferAttempt.attempt_type == JOB_TYPE_VERIFY_TRANSFER,
+                    )
+                )
+            # Never created at the provider (e.g. the request was lost): stop retrying.
+            if (verifies or 0) >= _MAX_NOT_FOUND_VERIFIES:
+                status = "failed"
     with session_factory() as session:
         locked = session.scalar(
             select(BeneficiaryTransfer)
@@ -644,7 +693,10 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
                 provider_transfer_id=getattr(result, "provider_transfer_id", None)
                 if result
                 else None,
-                source_provider="simulator",
+                source_provider=provider_name,
+                source_environment=provider_env,
+                amount_kobo=amount_kobo,
+                currency=currency,
                 verified=verify_only,
             )
         db_job = session.get(Job, job.id)
@@ -744,10 +796,26 @@ def run_forever(
             time.sleep(poll_interval)
 
 
+def build_transfer_provider(settings: Any) -> Any:
+    """Payout adapter for the configured funding mode (simulator, or Paystack test/live keys)."""
+    if settings.PAYOUT_FUNDING_MODE == "simulator":
+        from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
+
+        return SimulatedPaymentAdapter()
+    from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
+
+    return PaystackPaymentAdapter(
+        secret_key=settings.PAYSTACK_SECRET_KEY,
+        webhook_secret=settings.PAYSTACK_WEBHOOK_SECRET,
+        base_url=settings.PAYSTACK_BASE_URL,
+        timeout_seconds=settings.PAYSTACK_TIMEOUT_SECONDS,
+        app_env=settings.APP_ENV,
+    )
+
+
 def main() -> None:
     """Standalone CLI entrypoint (`python -m paysplit.worker`)."""
     from paysplit.adapters.email.brevo import BrevoEmailProvider
-    from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
     from paysplit.common.config import get_settings
     from paysplit.common.db import create_db_engine, create_session_factory
     from paysplit.common.logging import configure_logging
@@ -770,9 +838,7 @@ def main() -> None:
             simulator_enabled=(
                 settings.payment_simulator_enabled and settings.PAYOUT_FUNDING_MODE == "simulator"
             ),
-            transfer_provider=(
-                SimulatedPaymentAdapter() if settings.PAYOUT_FUNDING_MODE == "simulator" else None
-            ),
+            transfer_provider=build_transfer_provider(settings),
         )
     finally:
         engine.dispose()

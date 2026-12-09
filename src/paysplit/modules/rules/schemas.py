@@ -13,6 +13,8 @@ from paysplit.common.schemas import BaseRequest, BaseResponse
 DestinationType = Literal["wallet", "beneficiary"]
 RuleMethod = Literal["fixed", "percentage"]
 RuleStatus = Literal["draft", "active", "paused", "deleted"]
+
+
 def _validate_rule_name(name: str) -> str:
     if "\x00" in name:
         raise ValueError("Name must not contain a NUL character.")

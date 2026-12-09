@@ -22,6 +22,7 @@ from paysplit.modules.auth.schemas import (
     ResetPasswordRequest,
     TokenPairResponse,
     UserSummaryResponse,
+    VerifyEmailOtpRequest,
     VerifyEmailRequest,
     VerifyEmailResponse,
 )
@@ -79,6 +80,34 @@ def verify_email(
 ) -> VerifyEmailResponse:
     """Verify email address and start a session for a newly verified customer."""
     return service.verify_email(
+        session,
+        settings=_settings(request),
+        payload=payload,
+        ip_address=_client_ip(request),
+    )
+
+
+@router.post(
+    "/verify-email-otp",
+    response_model=VerifyEmailResponse,
+    dependencies=[
+        Depends(public_route),
+        Depends(
+            rate_limit(
+                "verify_otp",
+                max_attr="RATE_LIMIT_VERIFY_OTP_MAX",
+                window_attr="RATE_LIMIT_VERIFY_OTP_WINDOW_SECONDS",
+            )
+        ),
+    ],
+)
+def verify_email_otp(
+    payload: VerifyEmailOtpRequest,
+    request: Request,
+    session: Session = Depends(get_db),
+) -> VerifyEmailResponse:
+    """Verify email with the 6-digit code and start a session for a newly verified customer."""
+    return service.verify_email_otp(
         session,
         settings=_settings(request),
         payload=payload,

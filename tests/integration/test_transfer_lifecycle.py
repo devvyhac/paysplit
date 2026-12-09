@@ -17,6 +17,7 @@ from paysplit.modules.ledger.models import LedgerAccount, LedgerTransaction
 from paysplit.modules.ledger.service import get_or_create_system_account
 from paysplit.modules.splits.models import BeneficiaryTransfer, SplitExecution, SplitExecutionItem
 from paysplit.modules.splits.service import _usage
+from paysplit.modules.splits.transfers import apply_outcome
 from paysplit.modules.webhooks.service import ingest_transfer_outcome
 from paysplit.worker import Job, run_once
 
@@ -244,3 +245,109 @@ def test_concurrent_run_replay_reserves_one_beneficiary_transfer(split_api, pg_s
         )
         assert execution is not None
         assert transfers == 1
+
+
+def test_retry_resends_only_failed_payouts(split_api, pg_session_factory):  # noqa: F811
+    client, user, headers, _settings = split_api
+    wallet_id, payment_id = _prepare(split_api, pg_session_factory, "transfer-retry")
+    beneficiary = client.post(
+        "/api/v1/beneficiaries",
+        headers=headers,
+        json={
+            "name": "Rent",
+            "category": "rent",
+            "bank_code": "058",
+            "bank_name": "Guaranty Trust Bank",
+            "account_number": "0123456789",
+        },
+    )
+    assert beneficiary.status_code == 201, beneficiary.text
+    rule = client.post(
+        "/api/v1/rules",
+        headers=headers,
+        json={
+            "name": "Rent payout",
+            "destination_type": "beneficiary",
+            "beneficiary_id": beneficiary.json()["id"],
+            "method": "fixed",
+            "value": 20_000,
+            "priority": 2,
+        },
+    )
+    assert rule.status_code == 201, rule.text
+    client.post(f"/api/v1/rules/{rule.json()['id']}/activate", headers=headers)
+    run = client.post(
+        "/api/v1/splits/run-now",
+        headers=headers | {"Idempotency-Key": "retry-run"},
+        json={"salary_payment_id": str(payment_id), "confirm": True},
+    )
+    assert run.status_code == 200, run.text
+    execution_id = run.json()["execution"]["id"]
+    retry_url = f"/api/v1/splits/{execution_id}/retry-failed"
+
+    # Nothing has failed yet, so there is nothing to resend.
+    early = client.post(retry_url, headers=headers)
+    assert early.status_code == 409, early.text
+    assert early.json()["error"]["code"] == "NOTHING_TO_RETRY"
+
+    def _transfers():
+        with pg_session_factory() as session:
+            return list(
+                session.scalars(
+                    select(BeneficiaryTransfer)
+                    .where(BeneficiaryTransfer.user_id == user.id)
+                    .order_by(BeneficiaryTransfer.reserved_at)
+                )
+            )
+
+    def _salary_balance():
+        with pg_session_factory() as session:
+            account = session.scalar(
+                select(CollectionAccount).where(CollectionAccount.user_id == user.id)
+            )
+            return session.get(LedgerAccount, account.ledger_account_id).cached_balance
+
+    first = _transfers()[0]
+    provider = SimulatedPaymentAdapter({first.reference: "failed"})
+    run_once(pg_session_factory, _StubEmailProvider(), batch_size=10, transfer_provider=provider)
+    assert _transfers()[0].status == "failed"
+    assert _salary_balance() == 75_000  # 100k less the 25k wallet share; the payout came back
+
+    retried = client.post(retry_url, headers=headers)
+    assert retried.status_code == 200, retried.text
+    body = retried.json()
+    assert body["execution"]["status"] == "pending"
+    assert [i["status"] for i in body["items"]] == ["success", "pending"]
+    assert _salary_balance() == 55_000
+    again = client.post(retry_url, headers=headers)
+    assert again.status_code == 409, again.text
+
+    attempts = _transfers()
+    assert [t.status for t in attempts] == ["failed", "pending"]
+    assert attempts[1].reference == f"{first.reference}_2"
+
+    # A late duplicate of the first failure must not disturb the new attempt.
+    with pg_session_factory() as session:
+        apply_outcome(
+            session, reference=first.reference, outcome="failed", source_provider="simulator"
+        )
+        session.commit()
+    assert _salary_balance() == 55_000
+    with pg_session_factory() as session:
+        items = session.scalars(
+            select(SplitExecutionItem)
+            .where(SplitExecutionItem.execution_id == execution_id)
+            .order_by(SplitExecutionItem.ordinal)
+        )
+        assert [i.status for i in items] == ["success", "pending"]
+
+    run_once(pg_session_factory, _StubEmailProvider(), batch_size=10, transfer_provider=provider)
+    assert [t.status for t in _transfers()] == ["failed", "success"]
+    done = client.get(f"/api/v1/splits/{execution_id}", headers=headers).json()
+    assert done["execution"]["status"] == "successful"
+    wallet = client.get(f"/api/v1/wallets/{wallet_id}", headers=headers).json()
+    assert wallet["balance_kobo"] == 25_000  # the wallet share was not paid twice
+    history = client.get("/api/v1/transactions?type=beneficiary_transfer", headers=headers).json()
+    assert [(t["status"], t["reference"]) for t in history["items"]] == [
+        ("success", f"{first.reference}_2")
+    ]

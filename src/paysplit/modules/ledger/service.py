@@ -346,9 +346,7 @@ def reverse_transaction(
         )
 
     existing_reversal = session.scalar(
-        select(LedgerTransaction).where(
-            LedgerTransaction.reversed_transaction_id == transaction_id
-        )
+        select(LedgerTransaction).where(LedgerTransaction.reversed_transaction_id == transaction_id)
     )
     if existing_reversal is not None:
         raise ConflictError(

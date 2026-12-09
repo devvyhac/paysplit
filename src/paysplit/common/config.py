@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     JWT_ACCESS_TTL_MINUTES: int = Field(default=15, ge=1, le=120)
     REFRESH_TOKEN_TTL_DAYS: int = Field(default=30, ge=1, le=90)
     EMAIL_VERIFY_TOKEN_TTL_MINUTES: int = Field(default=60, ge=5, le=1440)
+    EMAIL_OTP_MAX_ATTEMPTS: int = Field(default=5, ge=1, le=20)
     PASSWORD_RESET_TOKEN_TTL_MINUTES: int = Field(default=30, ge=5, le=1440)
     FRONTEND_BASE_URL: str = "http://localhost:3000"
     PII_ENCRYPTION_KEY: str = Field(min_length=1)
@@ -68,6 +69,8 @@ class Settings(BaseSettings):
     RATE_LIMIT_REGISTER_WINDOW_SECONDS: int = Field(default=60, ge=1)
     RATE_LIMIT_RESEND_MAX: int = Field(default=3, ge=1)
     RATE_LIMIT_RESEND_WINDOW_SECONDS: int = Field(default=60, ge=1)
+    RATE_LIMIT_VERIFY_OTP_MAX: int = Field(default=10, ge=1)
+    RATE_LIMIT_VERIFY_OTP_WINDOW_SECONDS: int = Field(default=60, ge=1)
     RATE_LIMIT_FORGOT_PASSWORD_MAX: int = Field(default=3, ge=1)
     RATE_LIMIT_FORGOT_PASSWORD_WINDOW_SECONDS: int = Field(default=60, ge=1)
 

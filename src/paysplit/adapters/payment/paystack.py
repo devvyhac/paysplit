@@ -21,6 +21,7 @@ from paysplit.adapters.payment.port import (
     ResolvedAccountResult,
     SimulatedPayInEvent,
     TransferOutcomeEvent,
+    TransferResult,
     VirtualAccountResult,
 )
 from paysplit.common.logging import get_logger
@@ -46,6 +47,18 @@ def _parse_iso_datetime(value: Any) -> datetime:
         except ValueError:
             pass
     return datetime.now(UTC)
+
+
+# Paystack transfer statuses -> our lifecycle. Anything unrecognised stays "processing" so a
+# reserved payout is verified again later instead of being released or settled on a guess.
+_TRANSFER_STATUS = {
+    "success": "success",
+    "failed": "failed",
+    "rejected": "failed",
+    "blocked": "failed",
+    "abandoned": "failed",
+    "reversed": "reversed",
+}
 
 
 def _positive_kobo(value: Any) -> int | None:
@@ -506,6 +519,113 @@ class PaystackPaymentAdapter:
             signature=signature,
         )
 
+    # --------------------------------------------------------------- transfers
+
+    def _transfer_result(self, reference: str, data: Any) -> TransferResult:
+        if not isinstance(data, dict):
+            raise PaymentProviderError(
+                code="PAYMENT_PROVIDER_ERROR",
+                message="Paystack transfer response was malformed.",
+                status_code=502,
+                retryable=True,
+            )
+        raw_status = str(data.get("status") or "").lower()
+        status = _TRANSFER_STATUS.get(raw_status, "processing")
+        detail = raw_status or None
+        if raw_status == "otp":
+            # Nothing is sent until the OTP is confirmed, which an unattended worker cannot do.
+            status = "failed"
+            detail = "otp_required: disable 'Confirm transfers before sending' in Paystack settings"
+        raw_id = data.get("id")
+        returned_ref = str(data.get("reference") or reference)
+        return TransferResult(
+            reference=returned_ref,
+            status=status,
+            provider_transfer_id=str(raw_id) if raw_id is not None else None,
+            detail=detail,
+        )
+
+    def _create_recipient(self, routing: dict[str, str]) -> str:
+        account_number = str(routing.get("account_number") or "").strip()
+        bank_code = str(routing.get("bank_code") or "").strip()
+        if not account_number or not bank_code:
+            raise PaymentProviderError(
+                code="INVALID_BANK_ACCOUNT",
+                message="Bank code and account number are required for a transfer.",
+                status_code=400,
+            )
+        resp = self._request(
+            "POST",
+            "/transferrecipient",
+            json_body={
+                "type": "nuban",
+                "name": str(routing.get("account_name") or "PaySplit beneficiary")[:100],
+                "account_number": account_number,
+                "bank_code": bank_code,
+                "currency": "NGN",
+            },
+            invalid_client_statuses=frozenset({400, 422}),
+            invalid_client_code="INVALID_BANK_ACCOUNT",
+            invalid_client_message="Paystack rejected the beneficiary bank details.",
+        )
+        data = resp.get("data")
+        code = str(data.get("recipient_code") or "") if isinstance(data, dict) else ""
+        if not code:
+            raise PaymentProviderError(
+                code="PAYMENT_PROVIDER_ERROR",
+                message="Paystack did not return a transfer recipient.",
+                status_code=502,
+            )
+        return code
+
+    def transfer(
+        self, *, reference: str, amount_kobo: int, currency: str, routing: dict[str, str]
+    ) -> TransferResult:
+        """Send money to a bank account: create (or reuse) a recipient, then POST /transfer.
+
+        The reference is our idempotency key. A transport failure after this call may mean the
+        transfer was accepted, so callers must verify by reference rather than resubmit.
+        """
+        if currency != "NGN" or type(amount_kobo) is not int or amount_kobo <= 0:
+            raise PaymentProviderError(
+                code="INVALID_TRANSFER",
+                message="Transfers need a positive NGN amount.",
+                status_code=400,
+            )
+        recipient = routing.get("recipient_code") or self._create_recipient(routing)
+        try:
+            resp = self._request(
+                "POST",
+                "/transfer",
+                json_body={
+                    "source": "balance",
+                    "amount": amount_kobo,
+                    "recipient": recipient,
+                    "reference": reference,
+                    "reason": "PaySplit salary split",
+                },
+                invalid_client_statuses=frozenset({400, 422}),
+                invalid_client_code="TRANSFER_REJECTED",
+                invalid_client_message="Paystack rejected the transfer.",
+            )
+        except PaymentProviderError as exc:
+            if exc.code == "TRANSFER_REJECTED":
+                # A definite 4xx (e.g. insufficient balance, bad recipient): nothing was sent.
+                return TransferResult(reference, "failed", None, "rejected_by_provider")
+            raise
+        return self._transfer_result(reference, resp.get("data"))
+
+    def verify_transfer(self, *, reference: str) -> TransferResult:
+        """Look a transfer up by our reference via GET /transfer/verify/:reference."""
+        resp = self._request(
+            "GET",
+            f"/transfer/verify/{quote(reference, safe='')}",
+            invalid_client_statuses=frozenset({400, 404}),
+            invalid_client_code="TRANSFER_NOT_FOUND",
+            invalid_client_message="Paystack has no transfer with this reference.",
+        )
+        return self._transfer_result(reference, resp.get("data"))
+
     # ------------------------------------------------------- banks / resolve
 
     def list_banks(self, *, country: str = "nigeria") -> list[BankInfo]:
@@ -576,7 +696,9 @@ class PaystackPaymentAdapter:
             )
         if self._resolve_locally:
             # Paystack test keys allow only 3 live resolves a day, so sandbox runs skip the call.
-            if not (clean_account.isascii() and clean_account.isdigit() and len(clean_account) == 10):
+            if not (
+                clean_account.isascii() and clean_account.isdigit() and len(clean_account) == 10
+            ):
                 raise PaymentProviderError(
                     code="INVALID_BANK_ACCOUNT",
                     message="Provide a 10-digit account number.",

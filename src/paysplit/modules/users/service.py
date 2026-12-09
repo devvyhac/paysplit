@@ -21,6 +21,7 @@ from paysplit.modules.users.schemas import (
     ProfileResponse,
     UpdateMeRequest,
     UpsertProfileRequest,
+    normalize_phone,
 )
 
 
@@ -58,6 +59,30 @@ def update_me(
     if payload.last_name is not None and payload.last_name != user.last_name:
         user.last_name = payload.last_name
         changed.append("last_name")
+
+    if payload.phone is not None:
+        profile = _get_profile(session, user.id)
+        country = payload.country or (profile.country if profile is not None else None)
+        if country is None:
+            raise AppError(
+                code="COUNTRY_REQUIRED",
+                message="country is required the first time you set a phone number.",
+                status_code=422,
+            )
+        try:
+            phone = normalize_phone(payload.phone, country)
+        except ValueError as exc:
+            raise AppError(code="INVALID_PHONE", message=str(exc), status_code=422) from exc
+        if profile is None:
+            session.add(UserProfile(user_id=user.id, country=country, phone=phone))
+            changed.extend(["phone", "country"])
+        else:
+            if profile.phone != phone:
+                profile.phone = phone
+                changed.append("phone")
+            if profile.country != country:
+                profile.country = country
+                changed.append("country")
 
     if changed:
         audit_service.record(

@@ -42,7 +42,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 
 | Area | What it does |
 | --- | --- |
-| Auth | Registration, email verification, login, refresh-token rotation with family revocation, password reset |
+| Auth | Registration, email verification (link or 6-digit code), login, refresh-token rotation with family revocation, password reset |
 | Profile and KYC | Country and phone (stored as E.164), expected payday, BVN/NIN verification with liveness check |
 | Salary account | Dedicated virtual account per user, ledger-backed balance, idempotent pay-in handling |
 | Wallets | Purpose-based savings wallets with optional targets, archive guards, move-back-to-salary |
@@ -171,7 +171,7 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 
 | Group | Routes |
 | --- | --- |
-| Auth | `POST /auth/register`, `/auth/verify-email`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `GET /auth/me` |
+| Auth | `POST /auth/register`, `/auth/verify-email`, `/auth/verify-email-otp`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `GET /auth/me` |
 | Profile | `GET`, `PATCH /me`, `PUT /me/profile` |
 | KYC | `POST /kyc/start`, `/kyc/submit-code`, `/kyc/liveness`, `GET /kyc/status` |
 | Salary account | `POST`, `GET /salary-account`, `GET /salary-account/balance` |

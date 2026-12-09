@@ -23,7 +23,6 @@ from paysplit.modules.rules.models import SplitRule
 from paysplit.modules.salary import simulator_service as service
 from paysplit.modules.salary.models import SalaryPayment, SimulatedPayIn
 from paysplit.modules.splits import service as split_service
-from paysplit.modules.splits.models import SplitExecution
 from paysplit.modules.wallets.models import Wallet
 from paysplit.worker import Job
 
@@ -129,9 +128,7 @@ def pay_in_response(
         if payment is None:
             split_status = "queued"
         else:
-            execution = session.scalar(
-                select(SplitExecution).where(SplitExecution.salary_payment_id == payment.id)
-            )
+            execution = split_service.execution_for_payment(session, payment.id)
             if execution is not None:
                 split_status = execution.status
             else:
@@ -269,9 +266,7 @@ def get_pay_in(reference: str, session: Database) -> PayInDetailResponse:
     )
     split = None
     if payment is not None:
-        execution = session.scalar(
-            select(SplitExecution).where(SplitExecution.salary_payment_id == payment.id)
-        )
+        execution = split_service.execution_for_payment(session, payment.id)
         if execution is not None:
             split = split_service.get_execution(session, execution_id=execution.id, owner_id=None)
     return PayInDetailResponse(

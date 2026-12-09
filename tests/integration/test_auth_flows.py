@@ -286,9 +286,7 @@ def test_audit_log_append_only_trigger_if_installed(
 
         # Check if trigger exists (present when migrated via Alembic)
         has_trigger = session.execute(
-            text(
-                "SELECT 1 FROM pg_trigger WHERE tgname = 'trg_audit_logs_immutable'"
-            )
+            text("SELECT 1 FROM pg_trigger WHERE tgname = 'trg_audit_logs_immutable'")
         ).first()
         if has_trigger:
             with pytest.raises(DBAPIError):
@@ -333,27 +331,178 @@ def test_argon2_hash_and_hashed_tokens_in_db(
         assert user.password_hash.startswith("$argon2")
 
 
-def test_register_with_phone_saves_normalized_profile(
+def _register_and_get_email(client: TestClient, factory: sessionmaker[Session], email: str):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "first_name": "Ngozi",
+            "last_name": "Eze",
+            "email": email,
+            "password": "StrongPassword1",
+            "confirm_password": "StrongPassword1",
+        },
+    )
+    assert reg.status_code == 202
+    provider = _RecordingEmailProvider()
+    assert run_once(factory, provider) == 1
+    return provider.sent[0]
+
+
+def test_register_rejects_mismatched_confirm_and_has_no_phone_field(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
-    from paysplit.modules.users.models import UserProfile
-
     client, _app = _make_client(pg_session_factory)
     body = {
         "first_name": "Ngozi",
         "last_name": "Eze",
-        "email": "ngozi.phone@example.com",
+        "email": "ngozi.nophone@example.com",
         "password": "StrongPassword1",
         "confirm_password": "StrongPassword1",
     }
     with client:
-        bad = client.post("/api/v1/auth/register", json={**body, "phone": "+234 12"})
-        assert bad.status_code == 422
-        ok = client.post(
-            "/api/v1/auth/register", json={**body, "phone": "+234 803 123 4567", "country": "NG"}
+        bad = client.post(
+            "/api/v1/auth/register", json={**body, "confirm_password": "StrongPassword2"}
         )
+        assert bad.status_code == 422
+        phone = client.post("/api/v1/auth/register", json={**body, "phone": "+2348031234567"})
+        assert phone.status_code == 422
+        ok = client.post("/api/v1/auth/register", json=body)
         assert ok.status_code == 202
+
+
+def test_verification_email_has_html_link_and_code(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    import re
+
+    client, _app = _make_client(pg_session_factory)
+    with client:
+        msg = _register_and_get_email(client, pg_session_factory, "ngozi.mail@example.com")
+    code = re.search(r"code is (\d{6})", msg.text).group(1)
+    assert "verify-email?token=" in msg.text
+    assert "<table" in msg.html and "Verify email" in msg.html
+    assert all(f">{d}</td>" in msg.html for d in set(code))
+
+
+def test_verify_email_with_otp_returns_session_and_consumes_link(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    import re
+
+    client, _app = _make_client(pg_session_factory)
+    email = "ngozi.otp@example.com"
+    with client:
+        msg = _register_and_get_email(client, pg_session_factory, email)
+        code = re.search(r"code is (\d{6})", msg.text).group(1)
+        raw_token = msg.text.split(": ", 1)[1].strip().split("token=", 1)[1]
+
+        wrong = "000000" if code != "000000" else "111111"
+        bad = client.post("/api/v1/auth/verify-email-otp", json={"email": email, "code": wrong})
+        assert bad.status_code == 400
+        assert bad.json()["error"]["code"] == "INVALID_OR_EXPIRED_CODE"
+        malformed = client.post(
+            "/api/v1/auth/verify-email-otp", json={"email": email, "code": "12"}
+        )
+        assert malformed.status_code == 422
+
+        ok = client.post(
+            "/api/v1/auth/verify-email-otp", json={"email": email.upper(), "code": code}
+        )
+        assert ok.status_code == 200
+        access = ok.json()["session"]["access_token"]
+        me = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {access}"})
+        assert me.json()["email_verified"] is True
+
+        # code and link are single-use together
+        again = client.post("/api/v1/auth/verify-email-otp", json={"email": email, "code": code})
+        assert again.status_code == 400
+        link = client.post("/api/v1/auth/verify-email", json={"token": raw_token})
+        assert link.status_code == 400
+
+
+def test_otp_burns_after_max_failed_attempts(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    import re
+
+    client, app = _make_client(pg_session_factory)
+    email = "ngozi.burn@example.com"
+    with client:
+        msg = _register_and_get_email(client, pg_session_factory, email)
+        code = re.search(r"code is (\d{6})", msg.text).group(1)
+        wrong = "000000" if code != "000000" else "111111"
+        for _ in range(app.state.settings.EMAIL_OTP_MAX_ATTEMPTS):
+            assert (
+                client.post(
+                    "/api/v1/auth/verify-email-otp", json={"email": email, "code": wrong}
+                ).status_code
+                == 400
+            )
+        # Even the right code no longer works once burned.
+        late = client.post("/api/v1/auth/verify-email-otp", json={"email": email, "code": code})
+        assert late.status_code == 400
+
+
+def test_otp_for_unknown_email_is_generic_400(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    client, _app = _make_client(pg_session_factory)
+    with client:
+        res = client.post(
+            "/api/v1/auth/verify-email-otp",
+            json={"email": "nobody@example.com", "code": "123456"},
+        )
+        assert res.status_code == 400
+        assert res.json()["error"]["code"] == "INVALID_OR_EXPIRED_CODE"
+
+
+def test_patch_me_sets_and_updates_phone(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    from paysplit.common.security import create_access_token
+    from paysplit.modules.users.models import UserProfile
+
+    client, app = _make_client(pg_session_factory)
     with pg_session_factory() as session:
-        user = session.scalars(select(User).where(User.email == body["email"])).one()
-        profile = session.scalars(select(UserProfile).where(UserProfile.user_id == user.id)).one()
-        assert (profile.country, profile.phone) == ("NG", "+2348031234567")
+        user = User(
+            email="ngozi.phone@example.com",
+            password_hash=hash_password("StrongPassword1"),
+            first_name="Ngozi",
+            last_name="Eze",
+            role="user",
+            status="active",
+            email_verified_at=datetime.now(UTC),
+        )
+        session.add(user)
+        session.commit()
+        user_id = user.id
+    token = create_access_token(
+        subject=str(user_id),
+        role="user",
+        email_verified=True,
+        secret=app.state.settings.JWT_SECRET,
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    with client:
+        no_country = client.patch("/api/v1/me", headers=headers, json={"phone": "08031234567"})
+        assert no_country.status_code == 422
+        country_only = client.patch("/api/v1/me", headers=headers, json={"country": "NG"})
+        assert country_only.status_code == 422
+        bad = client.patch(
+            "/api/v1/me", headers=headers, json={"phone": "+234 12", "country": "NG"}
+        )
+        assert bad.status_code == 422
+
+        ok = client.patch(
+            "/api/v1/me", headers=headers, json={"phone": "0803 123 4567", "country": "ng"}
+        )
+        assert ok.status_code == 200
+        assert ok.json()["profile"]["phone"] == "+2348031234567"
+
+        # With a profile, country may be omitted.
+        again = client.patch("/api/v1/me", headers=headers, json={"phone": "08091234567"})
+        assert again.status_code == 200
+        assert again.json()["profile"]["phone"] == "+2348091234567"
+    with pg_session_factory() as session:
+        profile = session.scalars(select(UserProfile).where(UserProfile.user_id == user_id)).one()
+        assert (profile.country, profile.phone) == ("NG", "+2348091234567")

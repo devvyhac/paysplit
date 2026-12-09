@@ -22,16 +22,24 @@ VerifiedUser = Annotated[User, Depends(require_verified_split_email)]
 
 
 class SplitRequest(BaseRequest):
+    # Optional: a split always covers all unsplit salary; omit to let the server pick the anchor.
+    salary_payment_id: UUID | None = None
+
+
+class RunSplitRequest(BaseRequest):
     salary_payment_id: UUID
 
 
-class RunNowRequest(SplitRequest):
+class RunNowRequest(RunSplitRequest):
     confirm: bool = Field(strict=True)
 
 
 class SplitItemResponse(BaseModel):
     ordinal: int
     rule_id: UUID
+    rule_name: str | None = None
+    method: str | None = None
+    rule_value: int | None = None
     destination_type: str
     destination_id: UUID
     requested_kobo: int
@@ -39,14 +47,20 @@ class SplitItemResponse(BaseModel):
     allocated_kobo: int
     status: str
     reason: str | None
+    destination_name: str | None = None
+    destination_detail: str | None = None
+    destination_balance_kobo: int | None = None
+    destination_balance_after_kobo: int | None = None
 
 
 class SplitResponse(BaseModel):
     salary_payment_id: UUID
     currency: str
+    payment_count: int | None = None
     base_amount_kobo: int
     available_amount_kobo: int
     remaining_kobo: int
+    salary_balance_kobo: int | None = None
     items: list[SplitItemResponse]
     blockers: list[str] | None = None
     execution: dict | None = None
@@ -89,10 +103,26 @@ def get_history_item(execution_id: UUID, user: VerifiedUser, session: Database) 
     return service.get_execution(session, execution_id=execution_id, owner_id=user.id)
 
 
+@router.post("/{execution_id}/retry-failed", response_model=SplitResponse)
+def retry_failed(
+    execution_id: UUID, request: Request, user: VerifiedUser, session: Database
+) -> dict:
+    """Resend a run's failed beneficiary payouts."""
+    execution = service.retry_failed_payouts(
+        session,
+        execution_id=execution_id,
+        owner_id=user.id,
+        pii_encryption_key=request.app.state.settings.PII_ENCRYPTION_KEY,
+    )
+    result = service.execution_response(session, execution)
+    session.commit()
+    return result
+
+
 @router.post("/preview", response_model=SplitResponse)
 def preview(body: SplitRequest, user: VerifiedUser, session: Database) -> dict:
     """Return an advisory plan without creating financial or audit records."""
-    return service.preview_split(session, payment_id=body.salary_payment_id, owner_id=user.id)
+    return service.preview_split(session, owner_id=user.id, payment_id=body.salary_payment_id)
 
 
 @router.post("/run-now", response_model=SplitResponse)

@@ -145,7 +145,7 @@ def pg_session_factory(pg_engine) -> Iterator[sessionmaker[Session]]:
         conn.execute(
             text(
                 "TRUNCATE TABLE wallet_salary_requests, transfer_attempts, "
-                "beneficiary_transfers, split_execution_items, split_executions, split_rules, "
+                "beneficiary_transfers, split_execution_items, split_execution_payments, split_executions, split_rules, "
                 "beneficiaries, wallets, simulated_pay_ins, salary_payments, "
                 "collection_accounts, "
                 "ledger_entries, ledger_transactions, ledger_accounts, "

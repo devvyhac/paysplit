@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -39,6 +40,18 @@ def generate_opaque_token(nbytes: int = 32) -> str:
 def hash_token(raw_token: str) -> str:
     """Compute hex SHA-256 digest of a raw token for database storage."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def generate_numeric_code(digits: int = 6) -> str:
+    """Generate a zero-padded random numeric one-time code."""
+    return f"{secrets.randbelow(10**digits):0{digits}d}"
+
+
+def hash_numeric_code(code: str, *, user_id: uuid.UUID, secret: str) -> str:
+    """Keyed hash of a short code bound to its user (bare SHA-256 of 6 digits is guessable)."""
+    return hmac.new(
+        secret.encode("utf-8"), f"{user_id}:{code}".encode(), hashlib.sha256
+    ).hexdigest()
 
 
 def create_access_token(

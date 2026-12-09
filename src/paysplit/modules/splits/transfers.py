@@ -41,14 +41,26 @@ def reserve_beneficiary(
     salary_account: CollectionAccount,
     encryption_key: str | None = None,
 ) -> BeneficiaryTransfer:
-    """Create one transfer and move available salary into pending payout atomically."""
-    prior = session.scalar(
-        select(BeneficiaryTransfer).where(BeneficiaryTransfer.execution_item_id == item.id)
+    """Create one transfer and move available salary into pending payout atomically.
+
+    An item with a live or successful transfer is returned unchanged; one whose earlier
+    attempts failed or were reversed gets a new attempt under a new provider reference.
+    """
+    live = session.scalar(
+        select(BeneficiaryTransfer).where(
+            BeneficiaryTransfer.execution_item_id == item.id,
+            BeneficiaryTransfer.status.in_(("pending", "processing", "success")),
+        )
     )
-    if prior is not None:
-        return prior
+    if live is not None:
+        return live
+    earlier = session.scalar(
+        select(func.count())
+        .select_from(BeneficiaryTransfer)
+        .where(BeneficiaryTransfer.execution_item_id == item.id)
+    )
     pending = ledger.get_or_create_system_account(session, "pending_payout", execution.currency)
-    reference = f"ps_{item.id.hex}"
+    reference = f"ps_{item.id.hex}_{earlier + 1}" if earlier else f"ps_{item.id.hex}"
     reserve = ledger.post_plan(
         session,
         plan_transfer_reserve(
@@ -158,6 +170,9 @@ def apply_outcome(
         raise ValueError("provider transfer identity mismatch")
     if outcome not in {"processing", "success", "failed", "reversed"}:
         raise ValueError("invalid transfer outcome")
+    # A repeated final outcome must not touch the item: a retry may now own its status.
+    if transfer.status == outcome and outcome != "processing":
+        return transfer
     if (transfer.status in {"failed", "reversed"} and outcome != transfer.status) or (
         transfer.status == "success" and outcome in {"processing", "failed"}
     ):

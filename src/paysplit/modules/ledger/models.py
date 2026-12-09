@@ -101,9 +101,7 @@ class LedgerEntry(Base):
     """Immutable signed ledger entry leg. Updates/deletes blocked by DB trigger."""
 
     __tablename__ = "ledger_entries"
-    __table_args__ = (
-        CheckConstraint("signed_amount != 0", name="ck_ledger_entries_non_zero"),
-    )
+    __table_args__ = (CheckConstraint("signed_amount != 0", name="ck_ledger_entries_non_zero"),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

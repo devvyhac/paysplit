@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -58,6 +59,20 @@ class SplitExecution(TimestampMixin, Base):
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=True
     )
+
+
+class SplitExecutionPayment(Base):
+    """A salary payment consumed by a split run; one run may cover several payments."""
+
+    __tablename__ = "split_execution_payments"
+
+    salary_payment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("salary_payments.id", ondelete="RESTRICT"), primary_key=True
+    )
+    execution_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("split_executions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    amount_kobo: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class SplitExecutionItem(Base):
@@ -108,7 +123,14 @@ class BeneficiaryTransfer(TimestampMixin, Base):
 
     __tablename__ = "beneficiary_transfers"
     __table_args__ = (
-        UniqueConstraint("execution_item_id", name="uq_beneficiary_transfers_item"),
+        Index("ix_beneficiary_transfers_item", "execution_item_id"),
+        Index(
+            "uq_beneficiary_transfers_live_item",
+            "execution_item_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending', 'processing', 'success')"),
+            sqlite_where=text("status IN ('pending', 'processing', 'success')"),
+        ),
         UniqueConstraint("reference", name="uq_beneficiary_transfers_reference"),
         CheckConstraint(
             "status IN ('pending', 'processing', 'success', 'failed', 'reversed')",

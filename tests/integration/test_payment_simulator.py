@@ -120,9 +120,7 @@ def test_concurrent_provision_retries_collision_and_skips_identity_decryption(
         pytest.fail("Simulated provisioning decrypted a KYC identifier")
 
     monkeypatch.setattr(simulator.secrets, "randbelow", next_number)
-    monkeypatch.setattr(
-        "paysplit.common.security.decrypt_pii", unexpected_decryption
-    )
+    monkeypatch.setattr("paysplit.common.security.decrypt_pii", unexpected_decryption)
     with ThreadPoolExecutor(max_workers=4) as pool:
         responses = list(
             pool.map(

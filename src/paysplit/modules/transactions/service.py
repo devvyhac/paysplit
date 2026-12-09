@@ -107,8 +107,16 @@ def _union(user_id: UUID) -> Any:
             SplitExecutionItem.destination_id.label("beneficiary_id"),
             func.coalesce(Beneficiary.name, "").label("search_name"),
         )
+        # A retried payout has several attempts; the history shows the newest one.
         .outerjoin(
-            BeneficiaryTransfer, BeneficiaryTransfer.execution_item_id == SplitExecutionItem.id
+            BeneficiaryTransfer,
+            BeneficiaryTransfer.id
+            == select(BeneficiaryTransfer.id)
+            .where(BeneficiaryTransfer.execution_item_id == SplitExecutionItem.id)
+            .order_by(BeneficiaryTransfer.reserved_at.desc())
+            .limit(1)
+            .correlate(SplitExecutionItem)
+            .scalar_subquery(),
         )
         .outerjoin(Beneficiary, Beneficiary.id == SplitExecutionItem.destination_id)
         .where(SplitExecutionItem.destination_type == "beneficiary")
@@ -329,7 +337,10 @@ def get_transaction(session: Session, *, user_id: UUID, transaction_id: str) -> 
 
 def _transfer_detail(session: Session, detail: dict[str, Any], item_id: UUID) -> None:
     transfer = session.scalar(
-        select(BeneficiaryTransfer).where(BeneficiaryTransfer.execution_item_id == item_id)
+        select(BeneficiaryTransfer)
+        .where(BeneficiaryTransfer.execution_item_id == item_id)
+        .order_by(BeneficiaryTransfer.reserved_at.desc())
+        .limit(1)
     )
     if transfer is None:
         return

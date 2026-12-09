@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from paysplit.common.config import get_settings
 from paysplit.common.errors import ConflictError, ForbiddenError, NotFoundError
 from paysplit.core.kyc_types import RestrictedActionKind
 from paysplit.core.ledger_rules import plan_wallet_allocation
@@ -29,6 +30,7 @@ from paysplit.modules.splits.models import (
     FundingMode,
     SplitExecution,
     SplitExecutionItem,
+    SplitExecutionPayment,
 )
 from paysplit.modules.splits.transfers import reserve_beneficiary
 from paysplit.modules.wallets.models import Wallet
@@ -46,6 +48,11 @@ def _payment(
     if payment is None or payment.user_id is None:
         raise NotFoundError(code="SALARY_PAYMENT_NOT_FOUND", message="Salary payment not found.")
     return payment
+
+
+def _paystack_payouts_configured() -> bool:
+    settings = get_settings()
+    return settings.PAYMENT_PROVIDER == "paystack" and bool(settings.PAYSTACK_SECRET_KEY)
 
 
 def _database_funding_mode(session: Session) -> str:
@@ -82,7 +89,7 @@ def _verify_salary_credit(session: Session, payment: SalaryPayment) -> None:
 
 
 def _inputs(
-    session: Session, payment: SalaryPayment, *, lock: bool = False
+    session: Session, payment: SalaryPayment, *, total_kobo: int, lock: bool = False
 ) -> tuple[list[SplitRuleInput], dict[UUID, tuple[SplitRule, Any]], int, list[str]]:
     account = session.scalar(
         select(CollectionAccount).where(CollectionAccount.id == payment.collection_account_id)
@@ -133,7 +140,42 @@ def _inputs(
         )
         inputs.append(normalized)
         records[rule.id] = (rule, destination)
-    return inputs, records, min(payment.amount_kobo, max(0, balance)), account_blockers
+    return inputs, records, min(total_kobo, max(0, balance)), account_blockers
+
+
+def execution_for_payment(session: Session, payment_id: UUID) -> SplitExecution | None:
+    """The run that consumed this salary payment, if any."""
+    return session.scalar(
+        select(SplitExecution)
+        .outerjoin(SplitExecutionPayment, SplitExecutionPayment.execution_id == SplitExecution.id)
+        .where(
+            (SplitExecutionPayment.salary_payment_id == payment_id)
+            | (SplitExecution.salary_payment_id == payment_id)
+        )
+        .limit(1)
+    )
+
+
+def _unsplit_payments(
+    session: Session, user_id: UUID, *, provenance: str | None, lock: bool
+) -> list[SalaryPayment]:
+    """Credited, posted salary payments no run has consumed yet, oldest first."""
+    stmt = (
+        select(SalaryPayment)
+        .where(
+            SalaryPayment.user_id == user_id,
+            SalaryPayment.status == "credited",
+            SalaryPayment.ledger_transaction_id.is_not(None),
+            SalaryPayment.id.not_in(select(SplitExecutionPayment.salary_payment_id)),
+            SalaryPayment.id.not_in(select(SplitExecution.salary_payment_id)),
+        )
+        .order_by(SalaryPayment.paid_at, SalaryPayment.id)
+    )
+    if provenance is not None:
+        stmt = stmt.where(SalaryPayment.funding_provenance == provenance)
+    if lock:
+        stmt = stmt.with_for_update()
+    return list(session.scalars(stmt))
 
 
 def _usage(
@@ -216,64 +258,135 @@ def _gate_blockers(session: Session, user: User, amount: int) -> list[str]:
     return blockers
 
 
-def _serialize(plan: Any) -> list[dict[str, Any]]:
-    return [
-        {
-            "ordinal": i,
-            "rule_id": d.rule.id,
-            "destination_type": d.rule.destination_type,
-            "destination_id": d.rule.destination_id,
-            "requested_kobo": d.requested_kobo,
-            "available_before_kobo": d.available_before_kobo,
-            "allocated_kobo": d.allocated_kobo,
-            "status": d.status,
-            "reason": d.reason,
+def _describe_destination(
+    session: Session, destination_type: str, destination: Any
+) -> dict[str, Any]:
+    """Display data for a rule's destination: names, bank details and live wallet balance."""
+    if destination is None:
+        return {
+            "destination_name": None,
+            "destination_detail": None,
+            "destination_balance_kobo": None,
         }
-        for i, d in enumerate(plan.items, 1)
-    ]
+    if destination_type == "wallet":
+        return {
+            "destination_name": destination.name,
+            "destination_detail": destination.category,
+            "destination_balance_kobo": ledger_service.get_account_balance(
+                session, destination.ledger_account_id
+            ),
+        }
+    return {
+        "destination_name": destination.name,
+        "destination_detail": f"{destination.bank_name} ••••{destination.account_last4}",
+        "destination_balance_kobo": None,
+    }
 
 
-def preview_split(session: Session, *, payment_id: UUID, owner_id: UUID) -> dict[str, Any]:
-    payment = _payment(session, payment_id, owner_id=owner_id, lock=False)
-    if payment.status != "credited" or payment.ledger_transaction_id is None:
-        raise ConflictError(
-            code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
+def _serialize(
+    session: Session, plan: Any, records: dict[UUID, tuple[SplitRule, Any]]
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for i, d in enumerate(plan.items, 1):
+        rule, destination = records[d.rule.id]
+        info = _describe_destination(session, d.rule.destination_type, destination)
+        balance = info["destination_balance_kobo"]
+        items.append(
+            {
+                "ordinal": i,
+                "rule_id": d.rule.id,
+                "rule_name": rule.name,
+                "method": rule.method,
+                "rule_value": rule.value,
+                "destination_type": d.rule.destination_type,
+                "destination_id": d.rule.destination_id,
+                "requested_kobo": d.requested_kobo,
+                "available_before_kobo": d.available_before_kobo,
+                "allocated_kobo": d.allocated_kobo,
+                "status": d.status,
+                "reason": d.reason,
+                **info,
+                "destination_balance_after_kobo": None
+                if balance is None
+                else balance + d.allocated_kobo,
+            }
         )
-    _verify_salary_credit(session, payment)
-    if session.scalar(
-        select(SplitExecution.id).where(SplitExecution.salary_payment_id == payment.id)
-    ):
-        raise ConflictError(
-            code="ALREADY_EXECUTED", message="This payment already has a split execution."
-        )
+    return items
+
+
+def _salary_balance(session: Session, payment: SalaryPayment) -> int:
+    account = session.get(CollectionAccount, payment.collection_account_id)
+    if account is None:
+        return 0
+    return max(0, ledger_service.get_account_balance(session, account.ledger_account_id))
+
+
+def preview_split(
+    session: Session, *, owner_id: UUID, payment_id: UUID | None = None
+) -> dict[str, Any]:
+    """Advisory plan over ALL of the owner's unsplit salary, as one run would see it."""
+    if payment_id is not None:
+        payment = _payment(session, payment_id, owner_id=owner_id, lock=False)
+        if payment.status != "credited" or payment.ledger_transaction_id is None:
+            raise ConflictError(
+                code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
+            )
+        if execution_for_payment(session, payment.id) is not None:
+            raise ConflictError(
+                code="ALREADY_EXECUTED", message="This payment already has a split execution."
+            )
     user = session.get(User, owner_id)
     if user is None:
         raise NotFoundError(code="USER_NOT_FOUND", message="User not found.")
-    rules, _records, available, blockers = _inputs(session, payment)
+    expected_provenance = (
+        "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
+    )
+    candidates = _unsplit_payments(session, owner_id, provenance=None, lock=False)
+    if payment_id is not None and payment_id not in {p.id for p in candidates}:
+        raise ConflictError(
+            code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
+        )
+    if not candidates:
+        raise ConflictError(
+            code="NO_UNSPLIT_PAYMENT",
+            message="No unsplit salary found. Receive salary into your account first.",
+        )
+    blockers: list[str] = []
+    payments = [p for p in candidates if p.funding_provenance == expected_provenance]
+    if not payments:
+        blockers.append("FUNDING_MODE_MISMATCH")
+        payments = candidates
+    for p in payments:
+        _verify_salary_credit(session, p)
+    anchor = payments[-1]
+    base = sum(p.amount_kobo for p in payments)
+    rules, records, available, account_blockers = _inputs(session, anchor, total_kobo=base)
+    blockers.extend(account_blockers)
     blockers.extend(_gate_blockers(session, user, available))
-    plan = plan_split(payment.amount_kobo, available, rules)
+    plan = plan_split(base, available, rules)
     if not any(decision.allocated_kobo > 0 for decision in plan.items):
         blockers.append("NO_ALLOCATIONS")
     if not {"ACCOUNT_INACTIVE", "KYC_REQUIRED"}.intersection(blockers) and _tier_blocked(
         session, user, plan, datetime.now(UTC)
     ):
         blockers.append("TIER_LIMIT_EXCEEDED")
-    expected_provenance = (
-        "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
-    )
-    if payment.funding_provenance != expected_provenance:
-        blockers.append("FUNDING_MODE_MISMATCH")
-    if expected_provenance == "provider_verified" and any(
-        d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
+    if (
+        expected_provenance == "provider_verified"
+        and not _paystack_payouts_configured()
+        and any(
+            d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
+        )
     ):
         blockers.append("PAYOUT_PROVIDER_UNAVAILABLE")
     return {
-        "salary_payment_id": payment.id,
-        "currency": payment.currency,
-        "base_amount_kobo": payment.amount_kobo,
+        "salary_payment_id": anchor.id,
+        "currency": anchor.currency,
+        "payment_count": len(payments),
+        "base_amount_kobo": base,
         "available_amount_kobo": available,
         "remaining_kobo": plan.remaining_kobo,
-        "items": _serialize(plan),
+        "salary_balance_kobo": _salary_balance(session, anchor),
+        "items": _serialize(session, plan, records),
         "blockers": sorted(set(blockers)),
     }
 
@@ -287,12 +400,14 @@ def execute_split(
     idempotency_key: str | None = None,
     pii_encryption_key: str | None = None,
 ) -> SplitExecution | None:
-    """Commit a wallet-only execution, or return None when automatic work is deferred."""
+    """Commit one run over every unsplit salary payment, or return None when automatic work
+    is deferred. The triggering payment must be among them."""
     payment = _payment(session, payment_id, owner_id=owner_id, lock=True)
-    existing = session.scalar(
-        select(SplitExecution).where(SplitExecution.salary_payment_id == payment.id)
-    )
-    if existing is not None:
+
+    def _already_run() -> SplitExecution | None:
+        existing = execution_for_payment(session, payment.id)
+        if existing is None:
+            return None
         if trigger == "automatic":
             return existing
         if existing.user_id == owner_id and existing.idempotency_key == idempotency_key:
@@ -300,6 +415,9 @@ def execute_split(
         raise ConflictError(
             code="ALREADY_EXECUTED", message="This payment already has an execution."
         )
+
+    if (existing := _already_run()) is not None:
+        return existing
     if trigger == "manual" and idempotency_key:
         key_owner = session.scalar(
             select(SplitExecution).where(
@@ -308,7 +426,8 @@ def execute_split(
             )
         )
         if key_owner is not None:
-            if key_owner.salary_payment_id == payment.id:
+            covered = execution_for_payment(session, payment.id)
+            if covered is not None and covered.id == key_owner.id:
                 return key_owner
             raise ConflictError(
                 code="IDEMPOTENCY_CONFLICT", message="This key was used for another payment."
@@ -319,11 +438,33 @@ def execute_split(
         raise ConflictError(
             code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
         )
-    _verify_salary_credit(session, payment)
     user = session.scalar(select(User).where(User.id == payment.user_id).with_for_update())
     if user is None:
         raise NotFoundError(code="USER_NOT_FOUND", message="User not found.")
-    rules, records, available, readiness = _inputs(session, payment, lock=True)
+    # Another run may have consumed this payment while we waited for the user lock.
+    if (existing := _already_run()) is not None:
+        return existing
+    expected_provenance = (
+        "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
+    )
+    if payment.funding_provenance != expected_provenance:
+        if trigger == "automatic":
+            return None
+        raise ConflictError(
+            code="FUNDING_MODE_MISMATCH", message="Payment funding provenance is not executable."
+        )
+    payments = _unsplit_payments(session, user.id, provenance=expected_provenance, lock=True)
+    if payment.id not in {p.id for p in payments}:
+        if trigger == "automatic":
+            return None
+        raise ConflictError(
+            code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
+        )
+    for p in payments:
+        _verify_salary_credit(session, p)
+    anchor = payments[-1]
+    base = sum(p.amount_kobo for p in payments)
+    rules, records, available, readiness = _inputs(session, anchor, total_kobo=base, lock=True)
     if readiness:
         if trigger == "automatic":
             return None
@@ -334,32 +475,27 @@ def execute_split(
         if trigger == "automatic":
             return None
         raise
-    expected_provenance = (
-        "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
-    )
-    if payment.funding_provenance != expected_provenance:
-        if trigger == "automatic":
-            return None
-        raise ConflictError(
-            code="FUNDING_MODE_MISMATCH", message="Payment funding provenance is not executable."
-        )
     if not rules:
         if trigger == "automatic":
             return None
         raise ConflictError(code="NO_ALLOCATIONS", message="No active split rules are available.")
-    plan = plan_split(payment.amount_kobo, available, rules)
+    plan = plan_split(base, available, rules)
     if not any(d.allocated_kobo > 0 for d in plan.items):
         if trigger == "automatic":
             return None
         raise ConflictError(code="NO_ALLOCATIONS", message="No split rules can allocate funds.")
-    if expected_provenance == "provider_verified" and any(
-        d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
+    if (
+        expected_provenance == "provider_verified"
+        and not _paystack_payouts_configured()
+        and any(
+            d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
+        )
     ):
         if trigger == "automatic":
             return None
         raise ConflictError(
             code="PAYOUT_PROVIDER_UNAVAILABLE",
-            message="Beneficiary payouts are unavailable in verified-funds mode.",
+            message="Paystack payouts are not configured for verified-funds mode.",
         )
     # Tier limits share a user-level serialization lock, including committed reserves.
     now = datetime.now(UTC)
@@ -391,7 +527,7 @@ def execute_split(
     skipped_count = sum(1 for item in plan.items if item.allocated_kobo == 0)
     execution = SplitExecution(
         user_id=user.id,
-        salary_payment_id=payment.id,
+        salary_payment_id=anchor.id,
         trigger=trigger,
         status=(
             "pending"
@@ -409,14 +545,21 @@ def execute_split(
             )
             else now
         ),
-        currency=payment.currency,
-        funding_provenance=payment.funding_provenance,
-        base_amount_kobo=payment.amount_kobo,
+        currency=anchor.currency,
+        funding_provenance=expected_provenance,
+        base_amount_kobo=base,
         available_amount_kobo=available,
         remaining_kobo=plan.remaining_kobo,
         idempotency_key=idempotency_key if trigger == "manual" else None,
     )
     session.add(execution)
+    session.flush()
+    for p in payments:
+        session.add(
+            SplitExecutionPayment(
+                salary_payment_id=p.id, execution_id=execution.id, amount_kobo=p.amount_kobo
+            )
+        )
     session.flush()
     for ordinal, decision in enumerate(plan.items, 1):
         rule, destination = records[decision.rule.id]
@@ -451,7 +594,7 @@ def execute_split(
         session.add(item)
         session.flush()
         if decision.allocated_kobo:
-            account = session.get(CollectionAccount, payment.collection_account_id)
+            account = session.get(CollectionAccount, anchor.collection_account_id)
             assert account is not None
             if rule.destination_type == "wallet":
                 assert isinstance(destination, Wallet)
@@ -460,14 +603,15 @@ def execute_split(
                     plan_wallet_allocation(
                         salary_account_id=account.ledger_account_id,
                         wallet_account_id=destination.ledger_account_id,
-                        amount=Money(decision.allocated_kobo, payment.currency),
+                        amount=Money(decision.allocated_kobo, anchor.currency),
                         execution_item_id=item.id,
                     ),
                     metadata={
                         "user_id": str(user.id),
-                        "salary_payment_id": str(payment.id),
+                        "salary_payment_id": str(anchor.id),
+                        "salary_payment_ids": [str(p.id) for p in payments],
                         "execution_id": str(execution.id),
-                        "funding_provenance": payment.funding_provenance,
+                        "funding_provenance": expected_provenance,
                     },
                 )
                 item.wallet_ledger_transaction_id = posting.id
@@ -489,10 +633,125 @@ def execute_split(
         target_type="split_execution",
         target_id=str(execution.id),
         metadata={
-            "salary_payment_id": str(payment.id),
+            "salary_payment_id": str(anchor.id),
+            "payment_count": len(payments),
             "trigger": trigger,
-            "funding_provenance": payment.funding_provenance,
+            "funding_provenance": expected_provenance,
         },
+    )
+    session.flush()
+    return execution
+
+
+def retry_failed_payouts(
+    session: Session,
+    *,
+    execution_id: UUID,
+    owner_id: UUID,
+    pii_encryption_key: str | None = None,
+) -> SplitExecution:
+    """Send a run's failed or reversed beneficiary payouts again, all or none.
+
+    Wallet allocations and successful or in-flight payouts are never touched. The new
+    attempt uses the beneficiary's current bank details.
+    """
+    # Same lock order as execution and transfer outcomes: user first, then the run.
+    user = session.scalar(select(User).where(User.id == owner_id).with_for_update())
+    execution = session.scalar(
+        select(SplitExecution)
+        .where(SplitExecution.id == execution_id, SplitExecution.user_id == owner_id)
+        .with_for_update()
+    )
+    if user is None or execution is None:
+        raise NotFoundError(code="SPLIT_EXECUTION_NOT_FOUND", message="Split run not found.")
+    items = list(
+        session.scalars(
+            select(SplitExecutionItem)
+            .where(
+                SplitExecutionItem.execution_id == execution.id,
+                SplitExecutionItem.destination_type == "beneficiary",
+                SplitExecutionItem.status.in_(("failed", "reversed")),
+            )
+            .order_by(SplitExecutionItem.ordinal)
+            .with_for_update()
+        )
+    )
+    if not items:
+        raise ConflictError(
+            code="NOTHING_TO_RETRY", message="This split run has no failed payouts."
+        )
+    mode = _database_funding_mode(session)
+    if execution.funding_provenance != (
+        "simulated" if mode == "simulator" else "provider_verified"
+    ):
+        raise ConflictError(
+            code="FUNDING_MODE_MISMATCH", message="Payment funding provenance is not executable."
+        )
+    if mode == "verified_funds" and not _paystack_payouts_configured():
+        raise ConflictError(
+            code="PAYOUT_PROVIDER_UNAVAILABLE",
+            message="Paystack payouts are not configured for verified-funds mode.",
+        )
+    if user.status != "active":
+        raise ForbiddenError(code="ACCOUNT_INACTIVE", message="The account is not active.")
+    kyc_service.assert_kyc_approved(session, user, action="beneficiary_payout", for_update=True)
+    payment = _payment(session, execution.salary_payment_id, owner_id=owner_id, lock=False)
+    account = session.get(CollectionAccount, payment.collection_account_id)
+    if account is None or account.status != "active":
+        raise ForbiddenError(code="ACCOUNT_INACTIVE", message="The salary account is not active.")
+
+    beneficiaries: list[Beneficiary] = []
+    for item in items:
+        beneficiary = session.scalar(
+            select(Beneficiary)
+            .where(Beneficiary.id == item.destination_id, Beneficiary.user_id == owner_id)
+            .with_for_update()
+        )
+        if beneficiary is None or beneficiary.removed_at is not None:
+            raise ConflictError(
+                code="BENEFICIARY_REMOVED",
+                message="A beneficiary on this run was removed, so its payout cannot be retried.",
+            )
+        beneficiaries.append(beneficiary)
+    total = sum(item.allocated_kobo for item in items)
+    if total > ledger_service.get_account_balance(session, account.ledger_account_id):
+        raise ConflictError(
+            code="INSUFFICIENT_BALANCE",
+            message="Your salary account balance is too low to retry these payouts.",
+        )
+    daily, monthly = _usage(session, user.id, datetime.now(UTC))
+    for item in items:
+        kyc_service.assert_can_disburse(
+            session,
+            user,
+            item.allocated_kobo,
+            RestrictedActionKind.BENEFICIARY_PAYOUT,
+            daily_spent_kobo=daily,
+            monthly_spent_kobo=monthly,
+            for_update=True,
+        )
+        daily += item.allocated_kobo
+        monthly += item.allocated_kobo
+
+    for item, beneficiary in zip(items, beneficiaries, strict=True):
+        reserve_beneficiary(
+            session,
+            execution=execution,
+            item=item,
+            beneficiary=beneficiary,
+            salary_account=account,
+            encryption_key=pii_encryption_key,
+        )
+    execution.status = "pending"
+    execution.completed_at = None
+    audit_service.record(
+        session,
+        action="split.payouts_retried",
+        actor_user_id=user.id,
+        actor_role="user",
+        target_type="split_execution",
+        target_id=str(execution.id),
+        metadata={"payout_count": len(items), "amount_kobo": total},
     )
     session.flush()
     return execution
@@ -506,17 +765,21 @@ def execution_response(session: Session, execution: SplitExecution) -> dict[str,
             .order_by(SplitExecutionItem.ordinal)
         )
     )
-    return {
-        "salary_payment_id": execution.salary_payment_id,
-        "currency": execution.currency,
-        "base_amount_kobo": execution.base_amount_kobo,
-        "available_amount_kobo": execution.available_amount_kobo,
-        "remaining_kobo": execution.remaining_kobo,
-        "execution": {"id": execution.id, "trigger": execution.trigger, "status": execution.status},
-        "items": [
+    out: list[dict[str, Any]] = []
+    for i in items:
+        destination = session.get(
+            Wallet if i.destination_type == "wallet" else Beneficiary, i.destination_id
+        )
+        info = _describe_destination(session, i.destination_type, destination)
+        if info["destination_name"] is None:
+            info["destination_name"] = (i.destination_snapshot or {}).get("name")
+        out.append(
             {
                 "ordinal": i.ordinal,
                 "rule_id": i.rule_id,
+                "rule_name": (i.rule_snapshot or {}).get("name"),
+                "method": (i.rule_snapshot or {}).get("method"),
+                "rule_value": (i.rule_snapshot or {}).get("value"),
                 "destination_type": i.destination_type,
                 "destination_id": i.destination_id,
                 "requested_kobo": i.requested_kobo,
@@ -524,9 +787,27 @@ def execution_response(session: Session, execution: SplitExecution) -> dict[str,
                 "allocated_kobo": i.allocated_kobo,
                 "status": i.status,
                 "reason": i.reason,
+                **info,
+                # Executed wallet allocations are already in the live balance.
+                "destination_balance_after_kobo": info["destination_balance_kobo"],
             }
-            for i in items
-        ],
+        )
+    payment = session.get(SalaryPayment, execution.salary_payment_id)
+    return {
+        "salary_payment_id": execution.salary_payment_id,
+        "currency": execution.currency,
+        "base_amount_kobo": execution.base_amount_kobo,
+        "available_amount_kobo": execution.available_amount_kobo,
+        "remaining_kobo": execution.remaining_kobo,
+        "payment_count": session.scalar(
+            select(func.count())
+            .select_from(SplitExecutionPayment)
+            .where(SplitExecutionPayment.execution_id == execution.id)
+        )
+        or 1,
+        "salary_balance_kobo": _salary_balance(session, payment) if payment else None,
+        "execution": {"id": execution.id, "trigger": execution.trigger, "status": execution.status},
+        "items": out,
     }
 
 

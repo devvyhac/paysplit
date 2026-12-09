@@ -102,7 +102,13 @@ def test_preview_has_no_writes_then_run_now_posts_once(split_api, pg_session_fac
     )
     assert preview.status_code == 200, preview.text
     assert preview.json()["blockers"] == []
-    assert preview.json()["items"][0]["allocated_kobo"] == 25_000
+    first = preview.json()["items"][0]
+    assert first["allocated_kobo"] == 25_000
+    assert first["rule_name"] == "Emergency allocation"
+    assert first["destination_name"] == "Emergency"
+    assert first["destination_balance_kobo"] == 0
+    assert first["destination_balance_after_kobo"] == 25_000
+    assert preview.json()["salary_balance_kobo"] == 100_000
     with pg_session_factory() as session:
         after = (
             session.scalar(select(func.count()).select_from(SplitExecution)),
@@ -119,6 +125,10 @@ def test_preview_has_no_writes_then_run_now_posts_once(split_api, pg_session_fac
     )
     assert result.status_code == 200, result.text
     assert result.json()["execution"]["trigger"] == "manual"
+    ran = result.json()["items"][0]
+    assert ran["destination_name"] == "Emergency"
+    assert ran["destination_balance_kobo"] == 25_000
+    assert result.json()["salary_balance_kobo"] == 75_000
     assert (
         client.post(
             "/api/v1/splits/run-now",
@@ -318,3 +328,69 @@ def test_split_history_lists_and_details_only_own_runs(split_api, pg_session_fac
     assert client.get("/api/v1/splits", headers=other_headers).json()["total"] == 0
     assert client.get(f"/api/v1/splits/{execution_id}", headers=other_headers).status_code == 404
     assert client.get("/api/v1/splits").status_code == 401
+
+
+def test_run_covers_all_unsplit_payments_with_percentage_of_total(split_api, pg_session_factory):
+    client, _user, headers, _settings = split_api
+    wallet_id, first_payment = _prepare(split_api, pg_session_factory, "agg-one")
+    account = client.post("/api/v1/salary-account", headers=headers).json()
+    with pg_session_factory() as session:
+        ingest_payment_event(
+            session,
+            event=PayInWebhookEvent(
+                provider="simulator",
+                event_key="agg-two",
+                event_type="salary.pay_in",
+                provider_reference="agg-two",
+                account_number=account["account_number"],
+                amount_kobo=300_000,
+                currency="NGN",
+                paid_at=datetime.now(UTC),
+                is_confirmed_pay_in=True,
+                raw_metadata={"simulated": True},
+            ),
+        )
+        session.commit()
+    second = client.post(
+        "/api/v1/wallets", headers=headers, json={"name": "Rent", "category": "rent"}
+    )
+    assert second.status_code == 201, second.text
+    pct = client.post(
+        "/api/v1/rules",
+        headers=headers,
+        json={
+            "name": "Ten percent",
+            "destination_type": "wallet",
+            "wallet_id": second.json()["id"],
+            "method": "percentage",
+            "value": 1000,
+            "priority": 2,
+        },
+    )
+    assert pct.status_code == 201, pct.text
+    assert (
+        client.post(f"/api/v1/rules/{pct.json()['id']}/activate", headers=headers).status_code
+        == 200
+    )
+
+    # No payment id: the server covers every unsplit payment (100k + 300k = 400k).
+    preview = client.post("/api/v1/splits/preview", headers=headers, json={})
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["payment_count"] == 2
+    assert body["base_amount_kobo"] == 400_000
+    assert [i["allocated_kobo"] for i in body["items"]] == [25_000, 40_000]  # 10% of 400k
+    assert body["remaining_kobo"] == 335_000
+
+    # Running from the *older* payment id still covers both, once.
+    run = client.post(
+        "/api/v1/splits/run-now",
+        headers=headers | {"Idempotency-Key": "agg-run"},
+        json={"salary_payment_id": str(first_payment), "confirm": True},
+    )
+    assert run.status_code == 200, run.text
+    assert run.json()["payment_count"] == 2
+    assert run.json()["salary_balance_kobo"] == 335_000
+    again = client.post("/api/v1/splits/preview", headers=headers, json={})
+    assert again.status_code == 409
+    assert again.json()["error"]["code"] == "NO_UNSPLIT_PAYMENT"

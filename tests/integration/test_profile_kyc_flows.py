@@ -579,7 +579,8 @@ def test_expected_salary_day_uses_lagos_calendar(
             assert missing_profile.status_code == 422
             assert missing_profile.json()["error"]["code"] == "PROFILE_REQUIRED"
             profile = client.put(
-                "/api/v1/me/profile", headers=headers,
+                "/api/v1/me/profile",
+                headers=headers,
                 json={"country": "NG", "phone": "08031234567"},
             )
             assert profile.status_code == 200
@@ -600,10 +601,13 @@ def test_expected_salary_day_uses_lagos_calendar(
                 assert rejected.json()["error"]["code"] == "VALIDATION_ERROR"
 
             unverified = _create_user(
-                pg_session_factory, email="unverified-salary-day@example.com", verified=False,
+                pg_session_factory,
+                email="unverified-salary-day@example.com",
+                verified=False,
             )
             forbidden = client.put(
-                url, headers=_auth_headers(unverified, settings.JWT_SECRET),
+                url,
+                headers=_auth_headers(unverified, settings.JWT_SECRET),
                 json={"expected_salary_day": day},
             )
             assert forbidden.status_code == 403
@@ -614,7 +618,8 @@ def test_expected_salary_day_uses_lagos_calendar(
     with pg_session_factory() as session:
         profile_audits = session.scalars(
             select(AuditLog).where(
-                AuditLog.actor_user_id == user.id, AuditLog.action == "user.profile_updated",
+                AuditLog.actor_user_id == user.id,
+                AuditLog.action == "user.profile_updated",
             )
         ).all()
         assert len(profile_audits) == 2

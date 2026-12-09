@@ -124,9 +124,7 @@ def _save(
         constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
         if constraint not in (WALLET_UNIQUE, BENEFICIARY_UNIQUE):
             raise
-        existing_id = (
-            session.scalar(competing_rule.with_only_columns(SplitRule.id)) or competing_id
-        )
+        existing_id = session.scalar(competing_rule.with_only_columns(SplitRule.id)) or competing_id
         raise _duplicate_destination(existing_id) from exc
     except Exception:
         session.rollback()

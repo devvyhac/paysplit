@@ -36,9 +36,7 @@ class InMemoryRateLimiter:
         now = time.monotonic()
         cutoff = now - window_seconds
         with self._lock:
-            stale_keys = [
-                k for k, q in self._buckets.items() if not q or q[-1] <= cutoff
-            ]
+            stale_keys = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
             for stale_key in stale_keys:
                 del self._buckets[stale_key]
 

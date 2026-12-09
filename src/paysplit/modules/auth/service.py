@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import html
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -14,12 +15,15 @@ from paysplit.common.config import Settings
 from paysplit.common.errors import BadRequestError, UnauthorizedError
 from paysplit.common.security import (
     create_access_token,
+    generate_numeric_code,
     generate_opaque_token,
+    hash_numeric_code,
     hash_password,
     hash_token,
     verify_password,
 )
 from paysplit.modules.audit import service as audit_service
+from paysplit.modules.auth.email_templates import render_verify_email
 from paysplit.modules.auth.models import OneTimeToken, RefreshToken, User
 from paysplit.modules.auth.schemas import (
     ForgotPasswordRequest,
@@ -31,21 +35,39 @@ from paysplit.modules.auth.schemas import (
     ResendVerificationRequest,
     ResetPasswordRequest,
     TokenPairResponse,
+    VerifyEmailOtpRequest,
     VerifyEmailRequest,
     VerifyEmailResponse,
 )
-from paysplit.modules.users.models import UserProfile
 from paysplit.worker import JOB_TYPE_SEND_EMAIL, enqueue_job
 
 _DUMMY_ARGON2_HASH = hash_password("DummyPasswordForTiming123!")
 
 _GENERIC_REGISTER_MSG = (
-    "Registration received. If your email is eligible, a verification link has been sent."
+    "Registration received. If your email is eligible, a verification link and code have been sent."
 )
-_GENERIC_RESEND_MSG = "If your account requires verification, a new link has been sent."
+_GENERIC_RESEND_MSG = "If your account requires verification, a new link and code have been sent."
 _GENERIC_FORGOT_MSG = (
     "If an account exists for that email, password reset instructions have been sent."
 )
+
+
+def _new_verify_token(
+    session: Session, *, settings: Settings, user: User, now: datetime
+) -> tuple[str, str]:
+    """Create an email_verify row holding both a link token and a 6-digit code."""
+    raw_token = generate_opaque_token(32)
+    code = generate_numeric_code(6)
+    session.add(
+        OneTimeToken(
+            user_id=user.id,
+            purpose="email_verify",
+            token_hash=hash_token(raw_token),
+            code_hash=hash_numeric_code(code, user_id=user.id, secret=settings.JWT_SECRET),
+            expires_at=now + timedelta(minutes=settings.EMAIL_VERIFY_TOKEN_TTL_MINUTES),
+        )
+    )
+    return raw_token, code
 
 
 def _enqueue_verify_email(
@@ -54,9 +76,15 @@ def _enqueue_verify_email(
     settings: Settings,
     user: User,
     raw_token: str,
+    code: str,
 ) -> None:
     verify_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/verify-email?token={raw_token}"
-    safe_name = html.escape(user.first_name)
+    html_body, text_body = render_verify_email(
+        first_name=user.first_name,
+        verify_url=verify_url,
+        code=code,
+        ttl_minutes=settings.EMAIL_VERIFY_TOKEN_TTL_MINUTES,
+    )
     enqueue_job(
         session,
         job_type=JOB_TYPE_SEND_EMAIL,
@@ -66,11 +94,8 @@ def _enqueue_verify_email(
             "template": "email_verify",
             "to": user.email,
             "subject": "Verify your PaySplit email address",
-            "html": (
-                f"<p>Hi {safe_name},</p>"
-                f"<p>Verify your email by opening <a href='{verify_url}'>this link</a>.</p>"
-            ),
-            "text": f"Hi {user.first_name}, verify your PaySplit email: {verify_url}",
+            "html": html_body,
+            "text": text_body,
         },
     )
 
@@ -174,19 +199,10 @@ def register_user(
     session.add(user)
     try:
         session.flush()
-        if payload.phone:
-            session.add(UserProfile(user_id=user.id, country=payload.country, phone=payload.phone))
-
-        raw_verify_token = generate_opaque_token(32)
-        session.add(
-            OneTimeToken(
-                user_id=user.id,
-                purpose="email_verify",
-                token_hash=hash_token(raw_verify_token),
-                expires_at=now + timedelta(minutes=settings.EMAIL_VERIFY_TOKEN_TTL_MINUTES),
-            )
+        raw_verify_token, code = _new_verify_token(session, settings=settings, user=user, now=now)
+        _enqueue_verify_email(
+            session, settings=settings, user=user, raw_token=raw_verify_token, code=code
         )
-        _enqueue_verify_email(session, settings=settings, user=user, raw_token=raw_verify_token)
         audit_service.record(
             session,
             action="auth.register",
@@ -221,16 +237,82 @@ def verify_email(
         .with_for_update()
     ).first()
 
-    if (
-        token_row is None
-        or token_row.used_at is not None
-        or token_row.expires_at <= now
-    ):
+    if token_row is None or token_row.used_at is not None or token_row.expires_at <= now:
         raise BadRequestError(
             code="INVALID_OR_EXPIRED_TOKEN",
             message="Verification token is invalid or has expired.",
         )
 
+    return _complete_email_verification(
+        session, settings=settings, token_row=token_row, ip_address=ip_address, now=now
+    )
+
+
+def verify_email_otp(
+    session: Session,
+    *,
+    settings: Settings,
+    payload: VerifyEmailOtpRequest,
+    ip_address: str | None,
+) -> VerifyEmailResponse:
+    """Verify a user's email with the 6-digit code; limited wrong attempts per code."""
+    invalid = BadRequestError(
+        code="INVALID_OR_EXPIRED_CODE",
+        message="Verification code is invalid or has expired.",
+    )
+    now = datetime.now(UTC)
+    normalized_email = str(payload.email).strip().lower()
+    user = session.scalars(select(User).where(func.lower(User.email) == normalized_email)).first()
+    token_row = None
+    if user is not None and user.status == "active":
+        token_row = session.scalars(
+            select(OneTimeToken)
+            .where(
+                OneTimeToken.user_id == user.id,
+                OneTimeToken.purpose == "email_verify",
+                OneTimeToken.code_hash.is_not(None),
+                OneTimeToken.used_at.is_(None),
+                OneTimeToken.expires_at > now,
+            )
+            .order_by(OneTimeToken.created_at.desc())
+            .limit(1)
+            .with_for_update()
+        ).first()
+    if user is None or token_row is None:
+        # Spend comparable work so unknown emails are not distinguishable by timing.
+        hash_numeric_code(payload.code, user_id=uuid.uuid4(), secret=settings.JWT_SECRET)
+        raise invalid
+
+    expected = hash_numeric_code(payload.code, user_id=user.id, secret=settings.JWT_SECRET)
+    if not hmac.compare_digest(expected, token_row.code_hash or ""):
+        token_row.failed_attempts += 1
+        if token_row.failed_attempts >= settings.EMAIL_OTP_MAX_ATTEMPTS:
+            token_row.used_at = now  # burn the code; the user must request a new one
+        audit_service.record(
+            session,
+            action="auth.email_otp_failed",
+            actor_user_id=user.id,
+            actor_role=user.role,
+            target_type="user",
+            target_id=str(user.id),
+            ip_address=ip_address,
+        )
+        session.commit()
+        raise invalid
+
+    return _complete_email_verification(
+        session, settings=settings, token_row=token_row, ip_address=ip_address, now=now
+    )
+
+
+def _complete_email_verification(
+    session: Session,
+    *,
+    settings: Settings,
+    token_row: OneTimeToken,
+    ip_address: str | None,
+    now: datetime,
+) -> VerifyEmailResponse:
     user = session.get(User, token_row.user_id, with_for_update=True)
     if user is None or user.status != "active":
         raise BadRequestError(
@@ -238,12 +320,15 @@ def verify_email(
             message="Verification token is invalid or has expired.",
         )
 
+    # Link and code live on one row, so using either consumes both.
     token_row.used_at = now
     pair = None
     if user.email_verified_at is None:
         user.email_verified_at = now
         if user.role == "user":
-            pair, _ = _issue_token_pair(session, settings=settings, user=user, family_id=uuid.uuid4())
+            pair, _ = _issue_token_pair(
+                session, settings=settings, user=user, family_id=uuid.uuid4()
+            )
 
     audit_service.record(
         session,
@@ -267,9 +352,7 @@ def resend_verification(
 ) -> MessageResponse:
     """Re-issue an email verification token if the user exists and is unverified."""
     normalized_email = str(payload.email).strip().lower()
-    user = session.scalars(
-        select(User).where(func.lower(User.email) == normalized_email)
-    ).first()
+    user = session.scalars(select(User).where(func.lower(User.email) == normalized_email)).first()
 
     if user is not None and user.status == "active" and user.email_verified_at is None:
         now = datetime.now(UTC)
@@ -282,16 +365,10 @@ def resend_verification(
             )
             .values(used_at=now)
         )
-        raw_verify_token = generate_opaque_token(32)
-        session.add(
-            OneTimeToken(
-                user_id=user.id,
-                purpose="email_verify",
-                token_hash=hash_token(raw_verify_token),
-                expires_at=now + timedelta(minutes=settings.EMAIL_VERIFY_TOKEN_TTL_MINUTES),
-            )
+        raw_verify_token, code = _new_verify_token(session, settings=settings, user=user, now=now)
+        _enqueue_verify_email(
+            session, settings=settings, user=user, raw_token=raw_verify_token, code=code
         )
-        _enqueue_verify_email(session, settings=settings, user=user, raw_token=raw_verify_token)
         audit_service.record(
             session,
             action="auth.verification_resent",
@@ -315,9 +392,7 @@ def login_user(
 ) -> TokenPairResponse:
     """Authenticate a verified user and issue access + rotating refresh tokens."""
     normalized_email = str(payload.email).strip().lower()
-    user = session.scalars(
-        select(User).where(func.lower(User.email) == normalized_email)
-    ).first()
+    user = session.scalars(select(User).where(func.lower(User.email) == normalized_email)).first()
 
     if user is None:
         verify_password(payload.password, _DUMMY_ARGON2_HASH)
@@ -378,9 +453,7 @@ def refresh_tokens(
     now = datetime.now(UTC)
     token_hash = hash_token(payload.refresh_token)
     token_row = session.scalars(
-        select(RefreshToken)
-        .where(RefreshToken.token_hash == token_hash)
-        .with_for_update()
+        select(RefreshToken).where(RefreshToken.token_hash == token_hash).with_for_update()
     ).first()
 
     if token_row is None:
@@ -456,9 +529,7 @@ def logout_user(
     """Revoke the active refresh token descended from the presented token."""
     token_hash = hash_token(payload.refresh_token)
     token_row = session.scalars(
-        select(RefreshToken)
-        .where(RefreshToken.token_hash == token_hash)
-        .with_for_update()
+        select(RefreshToken).where(RefreshToken.token_hash == token_hash).with_for_update()
     ).first()
 
     # Rotation locks its input row before linking a successor. Follow those links
@@ -491,9 +562,7 @@ def forgot_password(
 ) -> MessageResponse:
     """Queue a password reset email without revealing whether the email exists."""
     normalized_email = str(payload.email).strip().lower()
-    user = session.scalars(
-        select(User).where(func.lower(User.email) == normalized_email)
-    ).first()
+    user = session.scalars(select(User).where(func.lower(User.email) == normalized_email)).first()
 
     if user is not None and user.status == "active":
         now = datetime.now(UTC)
@@ -553,11 +622,7 @@ def reset_password(
         .with_for_update()
     ).first()
 
-    if (
-        token_row is None
-        or token_row.used_at is not None
-        or token_row.expires_at <= now
-    ):
+    if token_row is None or token_row.used_at is not None or token_row.expires_at <= now:
         raise BadRequestError(
             code="INVALID_OR_EXPIRED_TOKEN",
             message="Password reset token is invalid or has expired.",

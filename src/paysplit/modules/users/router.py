@@ -79,5 +79,8 @@ def set_expected_salary_day(
     session: Session = Depends(get_db),
 ) -> ExpectedSalaryDayResponse:
     return service.set_expected_salary_day(
-        session, user=user, payload=payload, ip_address=_client_ip(request),
+        session,
+        user=user,
+        payload=payload,
+        ip_address=_client_ip(request),
     )

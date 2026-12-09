@@ -169,8 +169,11 @@ class DiditVerificationAdapter:
         }
         if id_type.lower() == "nin":
             service = "nga_national_id"
-            fields.update(national_id=(None, identifier), first_name=(None, first_name),
-                          last_name=(None, last_name))
+            fields.update(
+                national_id=(None, identifier),
+                first_name=(None, first_name),
+                last_name=(None, last_name),
+            )
         elif id_type.lower() == "bvn":
             service = "nga_bank_verification_number"
             fields.update(bvn=(None, identifier), selfie=self._selfie_part(selfie_image))
@@ -186,11 +189,18 @@ class DiditVerificationAdapter:
         if not isinstance(result, dict):
             raise VerificationError(code="KYC_PROVIDER_ERROR", message="Invalid provider result.")
         validations = result.get("validations")
-        outcome = next(
-            (item.get("outcome_code") for item in validations
-             if isinstance(item, dict) and item.get("service_id") == service),
-            None,
-        ) if isinstance(validations, list) else None
+        outcome = (
+            next(
+                (
+                    item.get("outcome_code")
+                    for item in validations
+                    if isinstance(item, dict) and item.get("service_id") == service
+                ),
+                None,
+            )
+            if isinstance(validations, list)
+            else None
+        )
         fields_match = (
             isinstance(validations, dict)
             and validations.get("identification_number") == "full_match"
@@ -275,7 +285,8 @@ class DiditVerificationAdapter:
     ) -> VerificationLivenessResult:
         """Run standalone passive liveness without a session reference."""
         data = self._request(
-            "POST", "/v3/passive-liveness/",
+            "POST",
+            "/v3/passive-liveness/",
             files={
                 "user_image": self._selfie_part(selfie_image),
                 "save_api_request": (None, "false"),
@@ -317,9 +328,7 @@ class DiditVerificationAdapter:
         data = self._request("GET", f"/v3/session/{provider_reference}/decision/")
         nested_decision = data.get("decision")
         decision = nested_decision if isinstance(nested_decision, dict) else data
-        raw_provider_status = str(
-            decision.get("status") or data.get("status") or "pending"
-        )
+        raw_provider_status = str(decision.get("status") or data.get("status") or "pending")
         mapped = _normalize_didit_status(raw_provider_status)
 
         db_val = decision.get("database_validation")
@@ -406,11 +415,7 @@ class DiditVerificationAdapter:
             data = event_data
         else:
             data = payload
-        provider_reference = str(
-            payload.get("session_id")
-            or data.get("session_id")
-            or ""
-        )
+        provider_reference = str(payload.get("session_id") or data.get("session_id") or "")
         event_type = str(
             payload.get("webhook_type")
             or payload.get("event")

@@ -70,9 +70,7 @@ def test_derive_overall_status_and_next_action() -> None:
         derive_next_action(KycStatus.ACTION_REQUIRED, "action_required", "not_started")
         == "submit_code"
     )
-    assert (
-        derive_next_action(KycStatus.IN_PROGRESS, "passed", "not_started") == "submit_liveness"
-    )
+    assert derive_next_action(KycStatus.IN_PROGRESS, "passed", "not_started") == "submit_liveness"
     assert (
         derive_next_action(KycStatus.PENDING_REVIEW, "passed", "pending_review")
         == "await_verification"
@@ -161,11 +159,13 @@ def test_didit_adapter_httpx_and_hmac_verification() -> None:
             "status": "Approved",
         }
     )
-    standalone_event = adapter.parse_webhook(payload={
-        "status": "Approved",
-        "request_id": "req_lookup",
-        "reference_id": "req_lookup",
-    })
+    standalone_event = adapter.parse_webhook(
+        payload={
+            "status": "Approved",
+            "request_id": "req_lookup",
+            "reference_id": "req_lookup",
+        }
+    )
     assert not standalone_event.provider_reference
 
     assert parsed_wh.provider == "didit"
@@ -238,15 +238,24 @@ def test_didit_adapter_error_mapping_non_json_and_webhook_statuses() -> None:
     )
     assert reverify.overall_status == KycStatus.REVERIFICATION_REQUIRED
 
-@pytest.mark.parametrize("id_type, liveness_http", [
-    ("nin", 200), ("bvn", 200), ("bvn", 503),
-])
-@pytest.mark.parametrize("status,match,outcome", [
-    ("Approved", "full_match", "MATCH"),
-    ("Declined", "no_match", "NO_MATCH"),
-    ("In Review", "partial_match", "PARTIAL_MATCH"),
-    ("Approved", "full_match", "PARTIAL_MATCH"),
-])
+
+@pytest.mark.parametrize(
+    "id_type, liveness_http",
+    [
+        ("nin", 200),
+        ("bvn", 200),
+        ("bvn", 503),
+    ],
+)
+@pytest.mark.parametrize(
+    "status,match,outcome",
+    [
+        ("Approved", "full_match", "MATCH"),
+        ("Declined", "no_match", "NO_MATCH"),
+        ("In Review", "partial_match", "PARTIAL_MATCH"),
+        ("Approved", "full_match", "PARTIAL_MATCH"),
+    ],
+)
 def test_didit_nigeria_multipart(id_type, liveness_http, status, match, outcome):
     from email.parser import BytesParser
     from email.policy import default
@@ -260,8 +269,10 @@ def test_didit_nigeria_multipart(id_type, liveness_http, status, match, outcome)
         header = f"Content-Type: {request.headers['content-type']}\r\n\r\n"
         message = BytesParser(policy=default).parsebytes(header.encode() + request.content)
         assert message.get_content_type() == "multipart/form-data"
-        parts = {part.get_param("name", header="content-disposition"): part
-                 for part in message.iter_parts()}
+        parts = {
+            part.get_param("name", header="content-disposition"): part
+            for part in message.iter_parts()
+        }
         calls.append(request.url.path)
         if request.url.path == "/v3/passive-liveness/":
             assert set(parts) == {"user_image", "save_api_request"}
@@ -270,7 +281,9 @@ def test_didit_nigeria_multipart(id_type, liveness_http, status, match, outcome)
             return httpx.Response(liveness_http, json={"liveness": {"status": "Approved"}})
         assert request.url.path == "/v3/database-validation/"
         expected = {
-            "issuing_state": "NGA", "services": service, "vendor_data": "customer",
+            "issuing_state": "NGA",
+            "services": service,
+            "vendor_data": "customer",
             "save_api_request": "false",
         }
         if id_type == "nin":
@@ -282,32 +295,41 @@ def test_didit_nigeria_multipart(id_type, liveness_http, status, match, outcome)
             assert selfie.get_content_type() == "image/png"
             assert selfie.get_payload(decode=True) == b"test selfie"
         assert {name: part.get_content() for name, part in parts.items()} == expected
-        return httpx.Response(200, json={
-            "request_id": "req_lookup",
-            "database_validation": {
-                "status": status, "match_type": match,
-                "validations": (
-                    {"identification_number": "full_match", "full_name": "full_match"}
-                    if outcome == "MATCH"
-                    else [{"service_id": service, "outcome_code": outcome}]
-                ),
+        return httpx.Response(
+            200,
+            json={
+                "request_id": "req_lookup",
+                "database_validation": {
+                    "status": status,
+                    "match_type": match,
+                    "validations": (
+                        {"identification_number": "full_match", "full_name": "full_match"}
+                        if outcome == "MATCH"
+                        else [{"service_id": service, "outcome_code": outcome}]
+                    ),
+                },
             },
-        })
+        )
 
     adapter = DiditVerificationAdapter(
-        api_key="sandbox", webhook_secret="secret",
+        api_key="sandbox",
+        webhook_secret="secret",
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
     result = adapter.start_kyc(
-        user_id="customer", id_type=id_type, identifier="00000000001",
-        first_name="Ada", last_name="Okafor",
+        user_id="customer",
+        id_type=id_type,
+        identifier="00000000001",
+        first_name="Ada",
+        last_name="Okafor",
         selfie_image="data:image/png;base64,dGVzdCBzZWxmaWU=" if id_type == "bvn" else None,
     )
     assert result.provider_reference is None
     if outcome == "MATCH":
         assert result.identity_status == StepStatus.PASSED
         assert result.overall_status == (
-            KycStatus.APPROVED if id_type == "bvn" and liveness_http == 200
+            KycStatus.APPROVED
+            if id_type == "bvn" and liveness_http == 200
             else KycStatus.IN_PROGRESS
         )
         assert len(calls) == (2 if id_type == "bvn" else 1)
@@ -317,18 +339,23 @@ def test_didit_nigeria_multipart(id_type, liveness_http, status, match, outcome)
             KycStatus.REJECTED if outcome == "NO_MATCH" else KycStatus.PENDING_REVIEW
         )
 
+
 def test_didit_bvn_requires_selfie_before_contacting_provider():
     def handler(request):
         pytest.fail("A lookup without a selfie must not reach Didit")
 
     adapter = DiditVerificationAdapter(
-        api_key="sandbox", webhook_secret="secret",
+        api_key="sandbox",
+        webhook_secret="secret",
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
     with pytest.raises(VerificationError) as error:
         adapter.start_kyc(
-            user_id="customer", id_type="bvn", identifier="00000000001",
-            first_name="Ada", last_name="Okafor",
+            user_id="customer",
+            id_type="bvn",
+            identifier="00000000001",
+            first_name="Ada",
+            last_name="Okafor",
         )
     assert error.value.code == "KYC_INVALID_SELFIE"
     assert error.value.status_code == 422
