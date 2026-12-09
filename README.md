@@ -26,6 +26,7 @@ verification through Didit, and transactional email through Brevo.
 - [Running in the sandbox](#running-in-the-sandbox)
 - [Admin accounts](#admin-accounts)
 - [API overview](#api-overview)
+- [Postman collection](#postman-collection)
 - [Testing and code quality](#testing-and-code-quality)
 - [Project layout](#project-layout)
 - [Security notes](#security-notes)
@@ -263,6 +264,30 @@ The admin inspection routes (`users`, `salary-payments`, `audit-logs`) take `lim
 and IP addresses. Every admin read of user data, including the simulator's, is written to
 `audit_logs`.
 Repeating a request with the same key never repeats the effect.
+
+## Postman collection
+
+[`postman/PaySplit.postman_collection.json`](postman/PaySplit.postman_collection.json) walks the API
+from registration to admin inspection. It runs offline against its own server,
+[`postman/local_server.py`](postman/local_server.py), which uses the payment simulator, a stubbed
+Didit and an in-memory outbox instead of Brevo. That server ignores `.env`, accepts only a local
+database, and creates and migrates `paysplit_postman` itself. All values are placeholders.
+
+```bash
+docker compose up -d postgres              # or any local PostgreSQL with the same credentials
+uv run python postman/local_server.py      # port 8765; leave it running
+
+# in another terminal (needs Node.js), or import the file into Postman and run the collection
+npx newman run postman/PaySplit.postman_collection.json
+```
+
+Run the whole collection in order: later requests use IDs saved by earlier ones. Use
+`--database-url` if your local credentials differ.
+
+- Requests marked "local only" (`/_local/...`) read the outbox and promote the admin. They exist
+  only on this server, never in the application.
+- Not covered: the three `/webhooks/*` routes, which need signed provider callbacks, and real
+  Paystack, Didit and Brevo behaviour.
 
 ## Testing and code quality
 
