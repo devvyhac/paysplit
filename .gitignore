@@ -23,11 +23,12 @@ build/
 .agents/
 .claude/
 _bmad/
+_bmad-output/
 docs/
 skills-lock.json
 uv.lock
 
 
-# Frontend build dependencies and metadata
-/frontend/node_modules/
+# Frontend is kept out of the GitHub repo
+frontend/
 *.tsbuildinfo
