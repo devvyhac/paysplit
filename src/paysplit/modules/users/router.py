@@ -6,10 +6,13 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from paysplit.common.db import get_db
+from paysplit.common.errors import ErrorEnvelope
 from paysplit.modules.auth.dependencies import current_user, require_verified_email
 from paysplit.modules.auth.models import User
 from paysplit.modules.users import service
 from paysplit.modules.users.schemas import (
+    ExpectedSalaryDayRequest,
+    ExpectedSalaryDayResponse,
     MeResponse,
     ProfileResponse,
     UpdateMeRequest,
@@ -61,4 +64,20 @@ def upsert_profile(
         user=user,
         payload=payload,
         ip_address=_client_ip(request),
+    )
+
+
+@router.put(
+    "/expected-salary-day",
+    response_model=ExpectedSalaryDayResponse,
+    responses={code: {"model": ErrorEnvelope} for code in (401, 403, 422)},
+)
+def set_expected_salary_day(
+    payload: ExpectedSalaryDayRequest,
+    request: Request,
+    user: User = Depends(require_verified_email),
+    session: Session = Depends(get_db),
+) -> ExpectedSalaryDayResponse:
+    return service.set_expected_salary_day(
+        session, user=user, payload=payload, ip_address=_client_ip(request),
     )

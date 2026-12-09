@@ -9,12 +9,13 @@ from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from paysplit.common.errors import ConflictError, NotFoundError
-from paysplit.common.pagination import decode_cursor, encode_cursor
+from paysplit.common.pagination import ExistingRuleSummary, decode_cursor, encode_cursor
 from paysplit.core.ledger_rules import AccountType
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.models import User
 from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.ledger.models import LedgerAccount
+from paysplit.modules.rules.service import destination_rule_summaries
 from paysplit.modules.wallets.models import Wallet
 from paysplit.modules.wallets.schemas import (
     WalletCreateRequest,
@@ -25,7 +26,9 @@ from paysplit.modules.wallets.schemas import (
 from paysplit.worker import JOB_TYPE_EXECUTE_SPLIT, Job
 
 
-def _to_response(wallet: Wallet, *, balance_kobo: int) -> WalletResponse:
+def _to_response(
+    wallet: Wallet, *, balance_kobo: int, existing_rule: ExistingRuleSummary | None = None,
+) -> WalletResponse:
     return WalletResponse(
         id=wallet.id,
         name=wallet.name,
@@ -35,7 +38,7 @@ def _to_response(wallet: Wallet, *, balance_kobo: int) -> WalletResponse:
         balance_kobo=balance_kobo,
         currency=wallet.currency,
         ledger_account_id=wallet.ledger_account_id,
-        existing_rule=None,
+        existing_rule=existing_rule,
         archived_at=wallet.archived_at,
         created_at=wallet.created_at,
         updated_at=wallet.updated_at,
@@ -171,8 +174,13 @@ def list_wallets(
         ).all()
         balances_by_account = {acct.id: int(acct.cached_balance) for acct in accounts}
 
+    rules = destination_rule_summaries(session, user.id, "wallet", [w.id for w in page_rows])
     items = [
-        _to_response(w, balance_kobo=balances_by_account.get(w.ledger_account_id, 0))
+        _to_response(
+            w,
+            balance_kobo=balances_by_account.get(w.ledger_account_id, 0),
+            existing_rule=rules.get(w.id),
+        )
         for w in page_rows
     ]
     return WalletListResponse(items=items, next_cursor=next_cursor)
@@ -187,7 +195,8 @@ def get_wallet(
     """Fetch a single owner-scoped non-archived wallet."""
     wallet = _get_owned_active_wallet(session, user_id=user.id, wallet_id=wallet_id)
     balance_kobo = ledger_service.get_account_balance(session, wallet.ledger_account_id)
-    return _to_response(wallet, balance_kobo=balance_kobo)
+    rules = destination_rule_summaries(session, user.id, "wallet", [wallet.id])
+    return _to_response(wallet, balance_kobo=balance_kobo, existing_rule=rules.get(wallet.id))
 
 
 def update_wallet(
@@ -228,7 +237,8 @@ def update_wallet(
     session.commit()
     session.refresh(wallet)
     balance_kobo = ledger_service.get_account_balance(session, wallet.ledger_account_id)
-    return _to_response(wallet, balance_kobo=balance_kobo)
+    rules = destination_rule_summaries(session, user.id, "wallet", [wallet.id])
+    return _to_response(wallet, balance_kobo=balance_kobo, existing_rule=rules.get(wallet.id))
 
 
 def archive_wallet(

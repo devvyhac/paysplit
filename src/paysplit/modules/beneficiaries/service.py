@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from paysplit.adapters.payment.port import PaymentProvider, PaymentProviderError
 from paysplit.common.config import Settings
 from paysplit.common.errors import AppError, NotFoundError
-from paysplit.common.pagination import decode_cursor, encode_cursor
+from paysplit.common.pagination import ExistingRuleSummary, decode_cursor, encode_cursor
 from paysplit.common.security import decrypt_pii, encrypt_pii, mask_identifier
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.models import User
@@ -27,6 +27,7 @@ from paysplit.modules.beneficiaries.schemas import (
     BeneficiaryUpdateRequest,
     ResolvedAccountResponse,
 )
+from paysplit.modules.rules.service import destination_rule_summaries
 
 
 def _raise_provider_app_error(exc: PaymentProviderError) -> NoReturn:
@@ -38,7 +39,9 @@ def _raise_provider_app_error(exc: PaymentProviderError) -> NoReturn:
     ) from exc
 
 
-def _to_response(beneficiary: Beneficiary) -> BeneficiaryResponse:
+def _to_response(
+    beneficiary: Beneficiary, *, existing_rule: ExistingRuleSummary | None = None,
+) -> BeneficiaryResponse:
     masked = mask_identifier(f"000000{beneficiary.account_last4}", visible_digits=4)
     return BeneficiaryResponse(
         id=beneficiary.id,
@@ -50,7 +53,7 @@ def _to_response(beneficiary: Beneficiary) -> BeneficiaryResponse:
         account_last4=beneficiary.account_last4,
         account_name=beneficiary.account_name,
         narration=beneficiary.narration,
-        existing_rule=None,
+        existing_rule=existing_rule,
         removed_at=beneficiary.removed_at,
         created_at=beneficiary.created_at,
         updated_at=beneficiary.updated_at,
@@ -208,8 +211,11 @@ def list_beneficiaries(
         else None
     )
 
+    rules = destination_rule_summaries(
+        session, user.id, "beneficiary", [row.id for row in page_rows],
+    )
     return BeneficiaryListResponse(
-        items=[_to_response(row) for row in page_rows],
+        items=[_to_response(row, existing_rule=rules.get(row.id)) for row in page_rows],
         next_cursor=next_cursor,
     )
 
@@ -226,7 +232,8 @@ def get_beneficiary(
         user_id=user.id,
         beneficiary_id=beneficiary_id,
     )
-    return _to_response(beneficiary)
+    rules = destination_rule_summaries(session, user.id, "beneficiary", [beneficiary.id])
+    return _to_response(beneficiary, existing_rule=rules.get(beneficiary.id))
 
 
 def update_beneficiary(
@@ -319,7 +326,8 @@ def update_beneficiary(
         )
         session.commit()
         session.refresh(beneficiary)
-        return _to_response(beneficiary)
+        rules = destination_rule_summaries(session, user.id, "beneficiary", [beneficiary.id])
+        return _to_response(beneficiary, existing_rule=rules.get(beneficiary.id))
 
 
 def remove_beneficiary(

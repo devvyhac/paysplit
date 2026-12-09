@@ -42,4 +42,4 @@ Sign in, create a wallet, reload, and confirm its balance is zero. Attempt to re
 ## Notes
 
 - Reuse the authenticated session from story 1 (`story-connect-auth.md`).
-- `existing_rule` on `WalletResponse` and `BeneficiaryResponse` returns `null` until backend story `3.2` (`split_rules`) ships.
+- Display `existing_rule` metadata through [frontend story 6](story-connect-priority-split-rules.md).

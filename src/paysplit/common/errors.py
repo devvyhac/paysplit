@@ -7,10 +7,26 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from paysplit.common.logging import get_logger, get_request_id
 
 logger = get_logger(__name__)
+
+
+class ErrorBody(BaseModel):
+    """Fields emitted by the shared error handler."""
+
+    code: str
+    message: str
+    details: dict[str, Any]
+    request_id: str
+
+
+class ErrorEnvelope(BaseModel):
+    """The standard API error response."""
+
+    error: ErrorBody
 
 
 class AppError(Exception):

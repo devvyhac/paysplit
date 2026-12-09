@@ -42,3 +42,12 @@ description = "Users can create, edit, and archive Wallets backed by ledger acco
 covers = ["REQ-05"]
 after = [1]
 refine = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "Connect priority split rules and expected salary day"
+description = "Users can manage destination rules and see their next expected salary date in the existing frontend."
+covers = ["REQ-06"]
+after = [2, 5]
+refine = true

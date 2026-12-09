@@ -7,6 +7,7 @@ import hmac
 import json
 import uuid
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,6 +27,8 @@ from paysplit.modules.audit.models import AuditLog
 from paysplit.modules.auth.models import User
 from paysplit.modules.kyc.models import KycEvent, KycVerification
 from paysplit.modules.kyc.service import apply_webhook_event, assert_can_disburse
+from paysplit.modules.ledger.models import LedgerEntry
+from paysplit.modules.users import service as users_service
 from paysplit.modules.webhooks.models import ProviderEvent
 from paysplit.worker import JOB_TYPE_KYC_NOTIFICATION, EmailLog, Job, run_once
 
@@ -539,3 +542,83 @@ def test_start_kyc_unsupported_country_returns_422(
             assert r_kyc.json()["error"]["code"] == "UNSUPPORTED_COUNTRY"
     finally:
         app.state.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("utc_now", "day", "expected"),
+    [
+        (datetime(2025, 2, 27, 23, 30, tzinfo=UTC), 31, "2025-02-28"),
+        (datetime(2024, 2, 27, 12, tzinfo=UTC), 31, "2024-02-29"),
+        (datetime(2025, 2, 28, 23, 30, tzinfo=UTC), 31, "2025-03-31"),
+        (datetime(2025, 12, 31, 12, tzinfo=UTC), 30, "2026-01-30"),
+    ],
+)
+def test_expected_salary_day_uses_lagos_calendar(
+    pg_session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    utc_now: datetime,
+    day: int,
+    expected: str,
+) -> None:
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: ZoneInfo) -> datetime:
+            assert tz.key == "Africa/Lagos"
+            return utc_now.astimezone(tz)
+
+    monkeypatch.setattr(users_service, "datetime", Clock)
+    settings = make_test_settings()
+    app = create_app(settings)
+    user = _create_user(pg_session_factory, email="salary-day@example.com")
+    headers = _auth_headers(user, settings.JWT_SECRET)
+    url = "/api/v1/me/expected-salary-day"
+
+    try:
+        with TestClient(app) as client:
+            missing_profile = client.put(url, headers=headers, json={"expected_salary_day": day})
+            assert missing_profile.status_code == 422
+            assert missing_profile.json()["error"]["code"] == "PROFILE_REQUIRED"
+            profile = client.put(
+                "/api/v1/me/profile", headers=headers,
+                json={"country": "NG", "phone": "08031234567"},
+            )
+            assert profile.status_code == 200
+
+            saved = client.put(url, headers=headers, json={"expected_salary_day": day})
+            assert saved.status_code == 200, saved.text
+            assert saved.json() == {
+                "expected_salary_day": day,
+                "next_expected_salary_date": expected,
+            }
+            me = client.get("/api/v1/me", headers=headers).json()
+            assert me["profile"]["expected_salary_day"] == day
+            assert me["profile"]["phone"] == "+2348031234567"
+
+            for invalid in (0, 32, 1.5, True, "31", None):
+                rejected = client.put(url, headers=headers, json={"expected_salary_day": invalid})
+                assert rejected.status_code == 422
+                assert rejected.json()["error"]["code"] == "VALIDATION_ERROR"
+
+            unverified = _create_user(
+                pg_session_factory, email="unverified-salary-day@example.com", verified=False,
+            )
+            forbidden = client.put(
+                url, headers=_auth_headers(unverified, settings.JWT_SECRET),
+                json={"expected_salary_day": day},
+            )
+            assert forbidden.status_code == 403
+            assert forbidden.json()["error"]["code"] == "EMAIL_NOT_VERIFIED"
+    finally:
+        app.state.engine.dispose()
+
+    with pg_session_factory() as session:
+        profile_audits = session.scalars(
+            select(AuditLog).where(
+                AuditLog.actor_user_id == user.id, AuditLog.action == "user.profile_updated",
+            )
+        ).all()
+        assert len(profile_audits) == 2
+        audit_metadata = [audit.metadata_json for audit in profile_audits]
+        assert {"fields": ["expected_salary_day"]} in audit_metadata
+        assert session.scalar(select(Job.id)) is None
+        assert session.scalar(select(LedgerEntry.id)) is None

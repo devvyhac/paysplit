@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 import phonenumbers
 from pydantic import Field, field_validator, model_validator
@@ -75,3 +75,12 @@ class UpsertProfileRequest(BaseRequest):
 
         self.phone = phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
         return self
+
+
+class ExpectedSalaryDayRequest(BaseRequest):
+    expected_salary_day: int = Field(strict=True, ge=1, le=31)
+
+
+class ExpectedSalaryDayResponse(BaseResponse):
+    expected_salary_day: int
+    next_expected_salary_date: date

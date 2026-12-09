@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from calendar import monthrange
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from paysplit.common.errors import ConflictError
+from paysplit.common.errors import AppError, ConflictError
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.models import User
 from paysplit.modules.users.models import UserProfile
 from paysplit.modules.users.schemas import (
+    ExpectedSalaryDayRequest,
+    ExpectedSalaryDayResponse,
     MeResponse,
     ProfileResponse,
     UpdateMeRequest,
@@ -114,3 +120,49 @@ def upsert_profile(
     session.commit()
     session.refresh(profile)
     return ProfileResponse.model_validate(profile)
+
+
+def _next_salary_date(day: int, today: date) -> date:
+    month_end = date(today.year, today.month, monthrange(today.year, today.month)[1])
+    candidate = month_end.replace(day=min(day, month_end.day))
+    if candidate >= today:
+        return candidate
+    next_month = month_end + timedelta(days=1)
+    return next_month.replace(day=min(day, monthrange(next_month.year, next_month.month)[1]))
+
+
+def set_expected_salary_day(
+    session: Session,
+    *,
+    user: User,
+    payload: ExpectedSalaryDayRequest,
+    ip_address: str | None = None,
+) -> ExpectedSalaryDayResponse:
+    profile = session.scalar(
+        select(UserProfile).where(UserProfile.user_id == user.id).with_for_update()
+    )
+    if profile is None:
+        raise AppError(
+            status_code=422,
+            code="PROFILE_REQUIRED",
+            message="Set up your profile before setting an expected salary day.",
+        )
+
+    day = payload.expected_salary_day
+    profile.expected_salary_day = day
+    audit_service.record(
+        session,
+        action="user.profile_updated",
+        actor_user_id=user.id,
+        actor_role=user.role,
+        target_type="user_profile",
+        target_id=str(profile.id),
+        ip_address=ip_address,
+        metadata={"fields": ["expected_salary_day"]},
+    )
+    session.commit()
+    today = datetime.now(ZoneInfo("Africa/Lagos")).date()
+    return ExpectedSalaryDayResponse(
+        expected_salary_day=day,
+        next_expected_salary_date=_next_salary_date(day, today),
+    )
