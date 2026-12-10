@@ -20,6 +20,7 @@ from paysplit.adapters.payment.port import (
     BankInfo,
     PayInWebhookEvent,
     PaymentProviderError,
+    ProviderRecord,
     ResolvedAccountResult,
     SimulatedPayInEvent,
     TransferOutcomeEvent,
@@ -36,6 +37,8 @@ _PAY_IN_CHANNELS = frozenset({"dedicated_nuban", "bank_transfer"})
 _BANK_CACHE_TTL_SECONDS = 15 * 60.0
 _TEST_BANK = "test-bank"
 _LIVE_DEFAULT_BANK = "wema-bank"
+_PAGE_SIZE = 100
+_MAX_PAGES = 100
 
 
 def _parse_iso_datetime(value: Any) -> datetime:
@@ -627,6 +630,102 @@ class PaystackPaymentAdapter:
             invalid_client_message="Paystack has no transfer with this reference.",
         )
         return self._transfer_result(reference, resp.get("data"))
+
+    # --------------------------------------------------------- reconciliation
+
+    def list_pay_ins(self, *, since: datetime, until: datetime) -> list[ProviderRecord]:
+        """Successful bank-transfer transactions via GET /transaction (card payments are not
+        salary and are left out)."""
+        records = []
+        for item in self._list_all("/transaction", since, until, {"status": "success"}):
+            if (
+                str(item.get("status") or "").lower() != "success"
+                or str(item.get("channel") or "").lower() not in _PAY_IN_CHANNELS
+                or str(item.get("currency") or "").upper() != "NGN"
+            ):
+                continue
+            records.append(
+                self._record(
+                    item,
+                    status="success",
+                    when=("paid_at", "paidAt", "created_at", "createdAt"),
+                    account_number=self._receiver_account(item),
+                )
+            )
+        return records
+
+    def list_transfers(self, *, since: datetime, until: datetime) -> list[ProviderRecord]:
+        """Transfers via GET /transfer, with statuses mapped like a verification."""
+        return [
+            self._record(
+                item,
+                status=_TRANSFER_STATUS.get(str(item.get("status") or "").lower(), "processing"),
+                when=("createdAt", "created_at"),
+            )
+            for item in self._list_all("/transfer", since, until, {})
+            if str(item.get("currency") or "").upper() == "NGN"
+        ]
+
+    def _list_all(
+        self, path: str, since: datetime, until: datetime, params: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for page in range(1, _MAX_PAGES + 1):
+            resp = self._request(
+                "GET",
+                path,
+                params=params
+                | {
+                    "perPage": _PAGE_SIZE,
+                    "page": page,
+                    "from": since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "to": until.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                },
+            )
+            data = resp.get("data")
+            if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+                raise self._malformed_list()
+            items.extend(data)
+            meta = resp.get("meta")
+            pages = meta.get("pageCount") if isinstance(meta, dict) else None
+            last = page >= pages if isinstance(pages, int) else len(data) < _PAGE_SIZE
+            if last or not data:
+                return items
+        # Part of a period would make every record left out look missing at the provider.
+        raise PaymentProviderError(
+            code="RECONCILIATION_RANGE_TOO_LARGE",
+            message="Too many provider records. Choose a later start date.",
+        )
+
+    @staticmethod
+    def _malformed_list() -> PaymentProviderError:
+        return PaymentProviderError(
+            code="PAYMENT_PROVIDER_ERROR",
+            message="Paystack record list response was malformed.",
+        )
+
+    def _record(
+        self,
+        item: dict[str, Any],
+        *,
+        status: str,
+        when: tuple[str, ...],
+        account_number: str = "",
+    ) -> ProviderRecord:
+        reference = str(item.get("reference") or "").strip()
+        amount_kobo = _positive_kobo(item.get("amount"))
+        if not reference or amount_kobo is None:
+            # Dropping the record would make our matching one look missing at the provider.
+            raise self._malformed_list()
+        raw_time = next((item[key] for key in when if item.get(key)), None)
+        return ProviderRecord(
+            reference=reference,
+            amount_kobo=amount_kobo,
+            currency="NGN",
+            status=status,
+            occurred_at=_parse_iso_datetime(raw_time) if raw_time else None,
+            account_number=account_number,
+        )
 
     # ------------------------------------------------------- banks / resolve
 

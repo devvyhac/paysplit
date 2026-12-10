@@ -134,6 +134,20 @@ At startup and every `RECONCILIATION_INTERVAL_SECONDS` (default 300) the worker:
   approved KYC, active salary account and at least one active rule (see
   [catching up on waiting salary](#catching-up-on-waiting-salary)).
 
+`GET /api/v1/admin/reconciliation?from=&to=` compares pay-ins and transfers with Paystack's own
+records for the period (default the last 30 days, at most 92) and reports:
+
+- `missing_locally`: Paystack has a pay-in, or a PaySplit transfer, that we do not.
+- `missing_at_provider`: we have a pay-in or a submitted payout that Paystack does not.
+- `amount_mismatch` and `status_mismatch`, and pay-ins that matched no salary account.
+- every ledger account whose cached balance differs from its entries.
+
+It reads Paystack on each call and changes nothing. Test pay-ins, mock transfers and simulator
+records are counted as excluded, not reported. Anything newer than 10 minutes that may still be
+settling is left out. Under the payment simulator only the ledger and unmatched pay-in checks apply.
+Every payout that ends `success`, `failed` or `reversed` is written to `audit_logs`
+(`transfer.<status>`).
+
 ## Configuration
 
 All settings are environment variables, read from `.env`. `.env.example` lists every one.
@@ -354,7 +368,7 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 | Transactions | `GET /transactions`, `/transactions/statement`, `/transactions/{id}`, `/transactions/{id}/receipt` |
 | Notifications | `GET /notifications`, `POST /notifications/{id}/read` |
 | Webhooks | `POST /webhooks/payments`, `/webhooks/transfers`, `/webhooks/kyc` (signature-verified) |
-| Admin | `GET /admin/ping`, `/admin/overview`, `/admin/users`, `/admin/salary-payments`, `/admin/audit-logs`, `/admin/simulated-pay-ins` (not in production) |
+| Admin | `GET /admin/ping`, `/admin/overview`, `/admin/users`, `/admin/salary-payments`, `/admin/reconciliation`, `/admin/audit-logs`, `/admin/simulated-pay-ins` (not in production) |
 | Ops | `GET /health/live`, `GET /health/ready` |
 
 Paystack allows one webhook URL, so point it at `/api/v1/webhooks/payments`. That route settles

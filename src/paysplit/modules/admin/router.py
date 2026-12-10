@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -11,11 +11,13 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from paysplit.common.db import get_db
+from paysplit.common.errors import BadRequestError
 from paysplit.core.kyc_types import KycStatus
 from paysplit.modules.admin import service
 from paysplit.modules.admin.audit import record_read
 from paysplit.modules.auth.dependencies import require_admin
 from paysplit.modules.auth.models import User
+from paysplit.modules.reconciliation import provider_report
 
 Admin = Annotated[User, Depends(require_admin)]
 Database = Annotated[Session, Depends(get_db)]
@@ -205,6 +207,115 @@ class AdminUserDetail(AdminUser):
     # The newest 20; page the rest with GET /admin/salary-payments?user_id=
     salary_payments: AdminPaymentHistory
     split_executions: AdminRunHistory
+
+
+class LedgerMismatch(BaseModel):
+    account_id: UUID
+    account_type: str
+    cached_balance_kobo: int
+    computed_balance_kobo: int
+
+
+class ReconciliationIssue(BaseModel):
+    kind: Literal[
+        "missing_locally",
+        "missing_at_provider",
+        "amount_mismatch",
+        "status_mismatch",
+        "no_salary_account",
+    ]
+    reference: str
+    # The salary payment or transfer; null when only the provider has the record.
+    record_id: UUID | None
+    user_id: UUID | None
+    local_amount_kobo: int | None
+    provider_amount_kobo: int | None
+    local_status: str | None
+    provider_status: str | None
+    account_number_masked: str | None
+    occurred_at: datetime | None
+
+
+class ProviderCheck(BaseModel):
+    status: Literal["checked", "failed", "not_applicable"]
+    error_code: str | None
+
+
+class ReconciliationExclusions(BaseModel):
+    """Records that moved no money at the provider, so are not expected to be there."""
+
+    test_pay_ins: int
+    simulator_records: int
+    mock_transfers: int
+    other_environment_transfers: int
+    # Provider transfers without a PaySplit reference, e.g. another project on the account.
+    foreign_provider_transfers: int
+
+
+class ReconciliationResponse(BaseModel):
+    date_from: date
+    date_to: date
+    generated_at: datetime
+    provider: str
+    pay_in_check: ProviderCheck
+    transfer_check: ProviderCheck
+    ledger_mismatches: list[LedgerMismatch]
+    pay_in_issues: list[ReconciliationIssue]
+    transfer_issues: list[ReconciliationIssue]
+    excluded: ReconciliationExclusions
+    issue_count: int
+
+
+_DEFAULT_PERIOD = timedelta(days=30)
+_MAX_PERIOD = timedelta(days=92)
+
+
+@router.get("/reconciliation", response_model=ReconciliationResponse)
+def get_reconciliation(
+    request: Request,
+    admin: Admin,
+    session: Database,
+    date_from: DateFrom = None,
+    date_to: DateTo = None,
+) -> dict[str, Any]:
+    """Compare our records with the payment provider's and check ledger balances.
+
+    Read from the provider on each call; nothing is corrected. `from` and `to` bound pay-ins by
+    payment date and transfers by creation date (default: the last 30 days, at most 92).
+    Ledger balances are always checked in full.
+    """
+    today = datetime.now(UTC).date()
+    date_to = date_to or today
+    date_from = date_from or date_to - _DEFAULT_PERIOD
+    if not date(2000, 1, 1) <= date_from <= date_to <= today + timedelta(days=1):
+        raise BadRequestError(
+            code="INVALID_PERIOD", message="`from` must not be after `to`, or `to` in the future."
+        )
+    if date_to - date_from > _MAX_PERIOD:
+        raise BadRequestError(code="PERIOD_TOO_LONG", message="Choose at most 92 days.")
+    # No database transaction stays open while the provider is called.
+    session.commit()
+    result = provider_report.build(
+        session,
+        request.app.state.payment_provider,
+        date_from=date_from,
+        date_to=date_to,
+        app_env=request.app.state.settings.APP_ENV,
+    )
+    issues = result["pay_in_issues"] + result["transfer_issues"]
+    record_read(
+        session,
+        request,
+        admin,
+        "admin.reconciliation_viewed",
+        metadata={
+            "from": date_from.isoformat(),
+            "to": date_to.isoformat(),
+            "issue_count": result["issue_count"],
+            "user_ids": sorted({str(i["user_id"]) for i in issues if i["user_id"]}),
+        },
+    )
+    return result
 
 
 @router.get("/overview", response_model=OverviewResponse)

@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -298,3 +299,74 @@ def test_local_resolution_skips_paystack_and_still_validates():
     with pytest.raises(PaymentProviderError) as exc:
         adapter.resolve_account(account_number="12345", bank_code="001")
     assert exc.value.code == "INVALID_BANK_ACCOUNT"
+
+
+def _listing(pages: list[list[dict]], seen: list, **meta) -> PaystackPaymentAdapter:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, dict(request.url.params)))
+        page = int(request.url.params["page"])
+        return httpx.Response(
+            200,
+            json={
+                "status": True,
+                "data": pages[min(page, len(pages)) - 1],
+                "meta": {"pageCount": len(pages)} | meta,
+            },
+        )
+
+    return PaystackPaymentAdapter(
+        secret_key="sk_test_x", client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+
+
+def test_pay_in_records_cover_every_page_and_only_bank_transfers() -> None:
+    def item(reference: str, channel: str = "dedicated_nuban") -> dict:
+        return {
+            "reference": reference,
+            "status": "success",
+            "channel": channel,
+            "currency": "NGN",
+            "amount": 5_000,
+            "paid_at": "2026-12-01T10:00:00.000Z",
+            "authorization": {"receiver_bank_account_number": "9912345678"},
+        }
+
+    seen: list = []
+    adapter = _listing([[item("a"), item("card-1", "card")], [item("b")]], seen)
+    since = datetime(2026, 12, 1, tzinfo=UTC)
+
+    records = adapter.list_pay_ins(since=since, until=since + timedelta(days=1))
+    assert [(r.reference, r.amount_kobo, r.account_number) for r in records] == [
+        ("a", 5_000, "9912345678"),
+        ("b", 5_000, "9912345678"),
+    ]
+    assert records[0].occurred_at == datetime(2026, 12, 1, 10, tzinfo=UTC)
+    assert [(path, query["page"]) for path, query in seen] == [
+        ("/transaction", "1"),
+        ("/transaction", "2"),
+    ]
+    assert seen[0][1] == {
+        "status": "success",
+        "perPage": "100",
+        "page": "1",
+        "from": "2026-12-01T00:00:00Z",
+        "to": "2026-12-02T00:00:00Z",
+    }
+
+
+def test_transfer_records_map_statuses_and_refuse_a_partial_period() -> None:
+    items = [
+        {"reference": f"ps_{status}", "status": status, "currency": "NGN", "amount": 10}
+        for status in ("success", "otp", "abandoned", "reversed")
+    ]
+    now = datetime.now(UTC)
+    records = _listing([items], []).list_transfers(since=now, until=now)
+    assert [r.status for r in records] == ["success", "processing", "failed", "reversed"]
+
+    for adapter, code in (
+        (_listing([items], [], pageCount=101), "RECONCILIATION_RANGE_TOO_LARGE"),
+        (_listing([[{"currency": "NGN", "amount": 10}]], []), "PAYMENT_PROVIDER_ERROR"),
+    ):
+        with pytest.raises(PaymentProviderError) as error:
+            adapter.list_transfers(since=now, until=now)
+        assert error.value.code == code

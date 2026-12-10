@@ -16,6 +16,7 @@ from paysplit.adapters.payment.port import (
     BankInfo,
     PayInWebhookEvent,
     PaymentProviderError,
+    ProviderRecord,
     ResolvedAccountResult,
     SimulatedPayInEvent,
     VirtualAccountResult,
@@ -218,6 +219,10 @@ class FakePaymentProvider:
         self.fail_on_resolve = fail_on_resolve
         self.invalid_accounts = invalid_accounts or {"0000000000"}
         self.calls: list[str] = []
+        # The provider's own records, seeded by reconciliation tests.
+        self.pay_in_records: list[ProviderRecord] = []
+        self.transfer_records: list[ProviderRecord] = []
+        self.list_error: PaymentProviderError | None = None
         # Simulated pay-ins need a test key; the transport keeps it from reaching Paystack.
         self._delegate = PaystackPaymentAdapter(
             secret_key="sk_test_fake",
@@ -225,6 +230,20 @@ class FakePaymentProvider:
             app_env=app_env,
             client=httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(401))),
         )
+
+    def list_pay_ins(self, *, since: datetime, until: datetime) -> list[ProviderRecord]:
+        return self._listed("list_pay_ins", self.pay_in_records, since, until)
+
+    def list_transfers(self, *, since: datetime, until: datetime) -> list[ProviderRecord]:
+        return self._listed("list_transfers", self.transfer_records, since, until)
+
+    def _listed(
+        self, call: str, records: list[ProviderRecord], since: datetime, until: datetime
+    ) -> list[ProviderRecord]:
+        self.calls.append(call)
+        if self.list_error is not None:
+            raise self.list_error
+        return [r for r in records if r.occurred_at is None or since <= r.occurred_at <= until]
 
     def create_virtual_account(
         self,

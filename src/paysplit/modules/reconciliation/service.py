@@ -1,6 +1,7 @@
 """Periodic reconciliation: ledger balances, abandoned jobs, stuck payouts and waiting salary.
 
-Nothing here corrects a balance, moves money or calls a provider. Work is only reported or put on
+Nothing here corrects a balance, moves money or calls a provider (the comparison with the
+provider's records is read on demand, see `provider_report`). Work is only reported or put on
 the outbox, where the job's own rules apply (a `processing` payout is verified by reference,
 never submitted again; a split job splits each salary payment once).
 """
@@ -61,8 +62,8 @@ class ReconciliationReport:
     queued_payment_ids: list[uuid.UUID] = field(default_factory=list)
 
 
-def check_balances(session: Session, report: ReconciliationReport) -> None:
-    """Report every account whose cached balance differs from the sum of its entries."""
+def find_balance_mismatches(session: Session) -> list[BalanceMismatch]:
+    """Every account whose cached balance differs from the sum of its entries."""
     computed = func.coalesce(func.sum(LedgerEntry.signed_amount), 0)
     # One statement, so balances and entries come from the same snapshot.
     rows = session.execute(
@@ -77,8 +78,16 @@ def check_balances(session: Session, report: ReconciliationReport) -> None:
         .having(LedgerAccount.cached_balance != computed)
         .order_by(LedgerAccount.id)
     ).all()
-    for account_id, account_type, cached, total in rows:
-        mismatch = BalanceMismatch(account_id, account_type, int(cached), int(total))
+    return [
+        BalanceMismatch(account_id, account_type, int(cached), int(total))
+        for account_id, account_type, cached, total in rows
+    ]
+
+
+def check_balances(session: Session, report: ReconciliationReport) -> None:
+    """Report every account whose cached balance differs from the sum of its entries."""
+    for mismatch in find_balance_mismatches(session):
+        account_id, account_type = mismatch.account_id, mismatch.account_type
         report.mismatches.append(mismatch)
         logger.error(
             "Ledger balance mismatch: account %s (%s) cached %s kobo, entries %s kobo",

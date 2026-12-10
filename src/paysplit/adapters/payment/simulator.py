@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 from paysplit.adapters.payment.port import (
     BankInfo,
     PayInWebhookEvent,
     PaymentProviderError,
+    ProviderRecord,
     ResolvedAccountResult,
     SimulatedPayInEvent,
     TransferResult,
@@ -61,6 +63,19 @@ class SimulatedPaymentAdapter:
         provider_id = self.accepted.setdefault(reference, f"sim_{reference}")
         return TransferResult(
             reference, status if status in {"success", "failed"} else "processing", provider_id
+        )
+
+    def list_pay_ins(self, *, since: datetime, until: datetime) -> list[ProviderRecord]:
+        raise self._no_records()
+
+    def list_transfers(self, *, since: datetime, until: datetime) -> list[ProviderRecord]:
+        raise self._no_records()
+
+    @staticmethod
+    def _no_records() -> PaymentProviderError:
+        return PaymentProviderError(
+            code="RECONCILIATION_UNSUPPORTED",
+            message="The payment simulator keeps no records to compare with.",
         )
 
     def create_virtual_account(

@@ -217,6 +217,7 @@ def apply_outcome(
         raise ConflictError(code="ILLEGAL_TRANSFER_TRANSITION", message=str(exc)) from exc
     if provider_transfer_id:
         transfer.provider_transfer_id = provider_transfer_id
+    previous_status = transfer.status
     if outcome == "processing":
         transfer.status = "processing"
         verify_number = int(
@@ -305,6 +306,8 @@ def apply_outcome(
         item.status = "reversed" if outcome == "reversed" else "failed"
         item.reason = None
         money_events.payout_failed(session, transfer=transfer, item=item)
+    if transfer.status != previous_status and transfer.status in {"success", "failed", "reversed"}:
+        _audit_outcome(session, transfer, previous_status)
     session.flush()  # sessions run with autoflush=False; persist item status before re-reading
     statuses = list(
         session.scalars(
@@ -331,6 +334,26 @@ def apply_outcome(
     return transfer
 
 
+def _audit_outcome(session: Session, transfer: BeneficiaryTransfer, previous_status: str) -> None:
+    audit_service.record(
+        session,
+        action=f"transfer.{transfer.status}",
+        actor_role="system",
+        target_type="beneficiary_transfer",
+        target_id=str(transfer.id),
+        metadata=_audit_details(transfer) | {"previous_status": previous_status},
+    )
+
+
+def _audit_details(transfer: BeneficiaryTransfer) -> dict[str, str | int]:
+    return {
+        "user_id": str(transfer.user_id),
+        "execution_item_id": str(transfer.execution_item_id),
+        "reference": transfer.reference,
+        "amount_kobo": transfer.amount_kobo,
+    }
+
+
 def _flag_late_success(session: Session, transfer: BeneficiaryTransfer) -> None:
     """Report a payout the provider says was paid after its money was already released.
 
@@ -350,10 +373,5 @@ def _flag_late_success(session: Session, transfer: BeneficiaryTransfer) -> None:
         actor_role="system",
         target_type="beneficiary_transfer",
         target_id=str(transfer.id),
-        metadata={
-            "user_id": str(transfer.user_id),
-            "execution_item_id": str(transfer.execution_item_id),
-            "reference": transfer.reference,
-            "amount_kobo": transfer.amount_kobo,
-        },
+        metadata=_audit_details(transfer),
     )

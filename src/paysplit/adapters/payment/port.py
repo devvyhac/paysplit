@@ -117,6 +117,19 @@ class TransferOutcomeEvent:
     raw_metadata: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderRecord:
+    """One pay-in or transfer as the provider's own records show it."""
+
+    reference: str
+    amount_kobo: int
+    currency: str
+    # Pay-ins are successful ones only; transfers use the TransferResult statuses.
+    status: str
+    occurred_at: datetime | None = None
+    account_number: str = ""
+
+
 class PaymentProvider(Protocol):
     """Vendor-agnostic payment provider port (INV-13)."""
 
@@ -127,6 +140,17 @@ class PaymentProvider(Protocol):
     ) -> TransferResult: ...
 
     def verify_transfer(self, *, reference: str) -> TransferResult: ...
+
+    def list_pay_ins(self, *, since: datetime, until: datetime) -> list[ProviderRecord]:
+        """Every successful bank-transfer pay-in in the period, for reconciliation.
+
+        Must be complete: raise PaymentProviderError rather than return part of the period.
+        """
+        ...
+
+    def list_transfers(self, *, since: datetime, until: datetime) -> list[ProviderRecord]:
+        """Every transfer in the period, complete or an error, like `list_pay_ins`."""
+        ...
 
     def create_virtual_account(
         self,
