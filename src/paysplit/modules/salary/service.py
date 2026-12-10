@@ -1,15 +1,18 @@
-"""Salary pay-in processing, ledger crediting, and execute_split outbox enqueueing (E02-REQ-07)."""
+"""Salary pay-ins: ingestion (E02-REQ-07) and the owner's read views."""
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paysplit.adapters.payment.port import PayInWebhookEvent
+from paysplit.common.errors import NotFoundError
 from paysplit.common.logging import scrub_value
+from paysplit.common.security import mask_identifier
 from paysplit.core.ledger_rules import AccountType, plan_salary_pay_in
 from paysplit.core.money import Money
 from paysplit.modules.audit import service as audit_service
@@ -17,6 +20,7 @@ from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.notifications import money_events
 from paysplit.modules.salary.models import SalaryPayment
+from paysplit.modules.splits.models import SplitExecution, SplitExecutionPayment
 from paysplit.worker import JOB_TYPE_EXECUTE_SPLIT, enqueue_job
 
 
@@ -176,3 +180,71 @@ def process_pay_in_webhook(
         },
     )
     return "credited"
+
+
+def executions_by_payment(session: Session, payment_ids: list[UUID]) -> dict[UUID, Any]:
+    """The run that consumed each payment, for runs of one payment or of several."""
+    direct = select(
+        SplitExecution.salary_payment_id, SplitExecution.id, SplitExecution.status
+    ).where(SplitExecution.salary_payment_id.in_(payment_ids))
+    combined = (
+        select(SplitExecutionPayment.salary_payment_id, SplitExecution.id, SplitExecution.status)
+        .join(SplitExecution, SplitExecution.id == SplitExecutionPayment.execution_id)
+        .where(SplitExecutionPayment.salary_payment_id.in_(payment_ids))
+    )
+    # Only balance runs have no payment, and the filters above never match them.
+    return {row.salary_payment_id: row for row in session.execute(direct.union(combined))}
+
+
+def _owner_views(session: Session, payments: list[SalaryPayment]) -> list[dict[str, Any]]:
+    executions = executions_by_payment(session, [p.id for p in payments])
+    views = []
+    for payment in payments:
+        execution = executions.get(payment.id)
+        views.append(
+            {
+                "id": payment.id,
+                "amount_kobo": payment.amount_kobo,
+                "currency": payment.currency,
+                "status": payment.status,
+                "funding_provenance": payment.funding_provenance,
+                "provider_reference": payment.provider_reference,
+                "account_number_masked": mask_identifier(payment.account_number),
+                "split_execution_id": execution.id if execution else None,
+                "split_status": execution.status if execution else None,
+                "transaction_id": f"salary-{payment.id}",
+                "paid_at": payment.paid_at,
+                "created_at": payment.created_at,
+            }
+        )
+    return views
+
+
+def list_owned_payments(
+    session: Session, *, owner_id: UUID, limit: int, offset: int
+) -> dict[str, Any]:
+    """The owner's salary payments, most recently paid first."""
+    # Unmatched pay-ins have no owner, so this never returns one.
+    owned = SalaryPayment.user_id == owner_id
+    total = session.scalar(select(func.count()).select_from(SalaryPayment).where(owned))
+    payments = session.scalars(
+        select(SalaryPayment)
+        .where(owned)
+        .order_by(SalaryPayment.paid_at.desc(), SalaryPayment.id)
+        .limit(limit)
+        .offset(offset)
+    )
+    return {
+        "total": total or 0,
+        "limit": limit,
+        "offset": offset,
+        "items": _owner_views(session, list(payments)),
+    }
+
+
+def get_owned_payment(session: Session, *, owner_id: UUID, payment_id: UUID) -> dict[str, Any]:
+    """One of the owner's salary payments; other users' ids return 404."""
+    payment = session.get(SalaryPayment, payment_id)
+    if payment is None or payment.user_id != owner_id:
+        raise NotFoundError(code="SALARY_PAYMENT_NOT_FOUND", message="Salary payment not found.")
+    return _owner_views(session, [payment])[0]

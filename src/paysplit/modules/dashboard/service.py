@@ -1,4 +1,4 @@
-"""Dashboard summary (E05-REQ-01): one read of the caller's money position, in kobo.
+"""Dashboard summary and balances (E05-REQ-01): one read of the caller's money position, in kobo.
 
 Money-moved totals come from the transaction history read model and balances from the ledger
 accounts. All totals cover the account's whole life, so that:
@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from paysplit.common.errors import ConflictError, NotFoundError
 from paysplit.common.schemas import BaseResponse
+from paysplit.common.security import mask_identifier
 from paysplit.modules.auth.models import User
 from paysplit.modules.collection_accounts import service as collection_service
 from paysplit.modules.collection_accounts.schemas import SalaryAccountResponse
@@ -71,6 +72,25 @@ class DashboardRunNow(BaseResponse):
     source: str | None = Field(description="salary or balance; null when there is nothing to split")
     amount_kobo: int = Field(description="Salary payment or leftover balance that would be split")
     blockers: list[str] = Field(description="Why Run Now is not available")
+
+
+class BalanceSalaryAccount(BaseResponse):
+    status: str
+    bank_name: str | None
+    account_number_masked: str | None
+
+
+class BalancesResponse(BaseResponse):
+    """Ledger balances now. Money in pending payouts is in neither of the two balances."""
+
+    currency: str = "NGN"
+    salary_account: BalanceSalaryAccount | None
+    remaining_salary_kobo: int = Field(description="Salary account ledger balance")
+    wallets: list[DashboardWallet] = Field(description="Wallets that are not archived")
+    total_wallet_balance_kobo: int
+    pending_payouts_kobo: int = Field(
+        description="Payouts still pending or processing; already taken from the salary balance"
+    )
 
 
 class DashboardResponse(BaseResponse):
@@ -192,11 +212,8 @@ def _prompts(
     return [DashboardPrompt(code=code, message=message) for code, message in prompts]
 
 
-def get_dashboard(session: Session, *, user: User) -> DashboardResponse:
-    totals = type_totals(session, user_id=user.id)
-    wallet_allocated = totals.get(("wallet_allocation", "success"), 0)
-    beneficiary_paid = totals.get(("beneficiary_transfer", "success"), 0)
-    wallets = [
+def _wallets(session: Session, user: User) -> list[DashboardWallet]:
+    return [
         DashboardWallet(id=w.id, name=w.name, category=w.category, balance_kobo=balance)
         for w, balance in session.execute(
             select(Wallet, LedgerAccount.cached_balance)
@@ -205,6 +222,42 @@ def get_dashboard(session: Session, *, user: User) -> DashboardResponse:
             .order_by(Wallet.created_at.desc(), Wallet.id.desc())
         )
     ]
+
+
+def _pending_payouts(totals: dict[tuple[str, str], int]) -> int:
+    return totals.get(("beneficiary_transfer", "pending"), 0) + totals.get(
+        ("beneficiary_transfer", "processing"), 0
+    )
+
+
+def get_balances(session: Session, *, user: User) -> BalancesResponse:
+    """The balance figures of the dashboard on their own."""
+    account = _salary_account(session, user)
+    wallets = _wallets(session, user)
+    return BalancesResponse(
+        salary_account=(
+            BalanceSalaryAccount(
+                status=account.status,
+                bank_name=account.bank_name,
+                account_number_masked=(
+                    mask_identifier(account.account_number) if account.account_number else None
+                ),
+            )
+            if account
+            else None
+        ),
+        remaining_salary_kobo=_remaining_salary(session, user),
+        wallets=wallets,
+        total_wallet_balance_kobo=sum(w.balance_kobo for w in wallets),
+        pending_payouts_kobo=_pending_payouts(type_totals(session, user_id=user.id)),
+    )
+
+
+def get_dashboard(session: Session, *, user: User) -> DashboardResponse:
+    totals = type_totals(session, user_id=user.id)
+    wallet_allocated = totals.get(("wallet_allocation", "success"), 0)
+    beneficiary_paid = totals.get(("beneficiary_transfer", "success"), 0)
+    wallets = _wallets(session, user)
     profile = users_service.get_me(session, user=user).profile
     account = _salary_account(session, user)
     recent_splits = splits_service.list_executions(session, owner_id=user.id, limit=RECENT_ITEMS)
@@ -214,8 +267,7 @@ def get_dashboard(session: Session, *, user: User) -> DashboardResponse:
         allocated_kobo=wallet_allocated + beneficiary_paid,
         wallet_allocated_kobo=wallet_allocated,
         beneficiary_paid_kobo=beneficiary_paid,
-        pending_payouts_kobo=totals.get(("beneficiary_transfer", "pending"), 0)
-        + totals.get(("beneficiary_transfer", "processing"), 0),
+        pending_payouts_kobo=_pending_payouts(totals),
         wallet_returned_kobo=totals.get(("wallet_to_salary", "success"), 0),
         remaining_salary_kobo=_remaining_salary(session, user),
         total_wallet_balance_kobo=sum(w.balance_kobo for w in wallets),

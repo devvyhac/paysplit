@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, select, tuple_
@@ -18,11 +18,8 @@ from paysplit.modules.auth.models import User
 from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.kyc.models import KycVerification
 from paysplit.modules.salary.models import SalaryPayment
-from paysplit.modules.splits.models import (
-    BeneficiaryTransfer,
-    SplitExecution,
-    SplitExecutionPayment,
-)
+from paysplit.modules.salary.service import executions_by_payment
+from paysplit.modules.splits.models import BeneficiaryTransfer, SplitExecution
 from paysplit.modules.users.models import UserProfile
 from paysplit.worker import mask_email
 
@@ -181,20 +178,6 @@ def list_users(
     return {"items": items, "next_cursor": next_cursor}
 
 
-def _executions_by_payment(session: Session, payment_ids: list[UUID]) -> dict[UUID, Any]:
-    """The run that consumed each payment, for runs of one payment or of several."""
-    direct = select(
-        SplitExecution.salary_payment_id, SplitExecution.id, SplitExecution.status
-    ).where(SplitExecution.salary_payment_id.in_(payment_ids))
-    combined = (
-        select(SplitExecutionPayment.salary_payment_id, SplitExecution.id, SplitExecution.status)
-        .join(SplitExecution, SplitExecution.id == SplitExecutionPayment.execution_id)
-        .where(SplitExecutionPayment.salary_payment_id.in_(payment_ids))
-    )
-    # Only balance runs have no payment, and the filters above never match them.
-    return {cast(UUID, row[0]): row for row in session.execute(direct.union(combined))}
-
-
 def list_salary_payments(
     session: Session,
     *,
@@ -219,7 +202,7 @@ def list_salary_payments(
             select(User.id, User.email).where(User.id.in_([p.user_id for p in payments]))
         )
     }
-    executions = _executions_by_payment(session, [p.id for p in payments])
+    executions = executions_by_payment(session, [p.id for p in payments])
 
     items = []
     for payment in payments:

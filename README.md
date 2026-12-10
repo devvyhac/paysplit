@@ -62,6 +62,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 | Splits | Advisory preview, confirmed run with idempotency key, per-rule outcomes, run history |
 | Transfers | Outbox-driven dispatch, status reconciliation, transfer webhooks |
 | Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
+| Balances and salary payments | `GET /api/v1/balances`; paginated `GET /api/v1/salary-payments` and `/{id}`, each showing the split that used the payment |
 | Data export | Owner-only JSON download of the user's own data, account numbers masked |
 | Notifications | Email and in-app notification on salary received, successful payout, failed or reversed payout, and identity verification result; in-app when a split completes or skips rules |
 | Operations | Audit log, rate limiting, health probes, admin inspection API, admin pay-in simulator |
