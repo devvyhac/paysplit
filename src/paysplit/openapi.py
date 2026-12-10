@@ -128,6 +128,7 @@ ERRORS: dict[str, dict[int, str]] = {
     "DELETE /beneficiaries/{beneficiary_id}": {404: "BENEFICIARY_NOT_FOUND"},
     "POST /rules": _RULE_DESTINATION,
     "GET /rules/{rule_id}": {404: "SPLIT_RULE_NOT_FOUND"},
+    "GET /rules/{rule_id}/executions": {404: "SPLIT_RULE_NOT_FOUND"},
     "PATCH /rules/{rule_id}": {
         404: "SPLIT_RULE_NOT_FOUND WALLET_NOT_FOUND BENEFICIARY_NOT_FOUND",
         409: "RULES_OVER_ALLOCATED RULE_ALREADY_EXISTS_FOR_DESTINATION",

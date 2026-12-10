@@ -1960,6 +1960,26 @@
           ]
         },
         {
+          "name": "Rule execution history",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/rules/{{walletRuleId}}/executions?limit=20",
+            "header": []
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"has runs\", () => pm.expect(pm.response.json().total).to.be.above(0));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Split detail",
           "request": {
             "method": "GET",

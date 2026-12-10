@@ -1077,6 +1077,29 @@ def _source(execution: SplitExecution) -> str:
     return "salary" if execution.salary_payment_id else "balance"
 
 
+def _latest_transfers(
+    session: Session, items: list[SplitExecutionItem]
+) -> dict[UUID, BeneficiaryTransfer]:
+    # Oldest first, so each item keeps its newest attempt.
+    return {
+        transfer.execution_item_id: transfer
+        for transfer in session.scalars(
+            select(BeneficiaryTransfer)
+            .where(BeneficiaryTransfer.execution_item_id.in_([i.id for i in items]))
+            .order_by(BeneficiaryTransfer.reserved_at)
+        )
+    }
+
+
+def _transaction_id(item: SplitExecutionItem, transfer: BeneficiaryTransfer | None) -> str | None:
+    """The item's entry in /transactions; none for a skipped rule."""
+    if item.status == "skipped":
+        return None
+    if item.destination_type == "wallet":
+        return f"allocation-{item.id}"
+    return f"transfer-{transfer.id if transfer else item.id}"
+
+
 def execution_response(
     session: Session, execution: SplitExecution, *, pii_encryption_key: str | None = None
 ) -> dict[str, Any]:
@@ -1087,15 +1110,7 @@ def execution_response(
             .order_by(SplitExecutionItem.ordinal)
         )
     )
-    # Oldest first, so each item keeps its newest attempt.
-    latest = {
-        transfer.execution_item_id: transfer
-        for transfer in session.scalars(
-            select(BeneficiaryTransfer)
-            .where(BeneficiaryTransfer.execution_item_id.in_([i.id for i in items]))
-            .order_by(BeneficiaryTransfer.reserved_at)
-        )
-    }
+    latest = _latest_transfers(session, items)
     out: list[dict[str, Any]] = []
     for i in items:
         destination = session.get(
@@ -1116,12 +1131,6 @@ def execution_response(
                 if "bank_name" in account_sent
                 else None
             )
-        if i.status == "skipped":
-            transaction_id = None
-        elif i.destination_type == "wallet":
-            transaction_id = f"allocation-{i.id}"
-        else:
-            transaction_id = f"transfer-{transfer.id if transfer else i.id}"
         out.append(
             {
                 "ordinal": i.ordinal,
@@ -1140,7 +1149,7 @@ def execution_response(
                 and i.status in ("failed", "reversed")
                 and rule is not None
                 and rule.status != "deleted",
-                "transaction_id": transaction_id,
+                "transaction_id": _transaction_id(i, transfer),
                 "receipt_available": i.status == "success",
                 **info,
                 # Executed wallet allocations are already in the live balance.
@@ -1228,6 +1237,63 @@ def list_executions(
                 "completed_at": e.completed_at,
             }
             for e in rows
+        ],
+    }
+
+
+def list_rule_executions(
+    session: Session, *, owner_id: UUID, rule_id: UUID, limit: int = 20, offset: int = 0
+) -> dict[str, Any]:
+    """Return what each run did for one of the owner's rules, newest first.
+
+    A deleted rule keeps its history, and every row shows the rule and destination as they were
+    when that run happened.
+    """
+    owned = select(SplitRule.id).where(SplitRule.id == rule_id, SplitRule.user_id == owner_id)
+    if session.scalar(owned) is None:
+        raise NotFoundError(code="SPLIT_RULE_NOT_FOUND", message="Split rule not found.")
+    query = (
+        select(SplitExecutionItem, SplitExecution)
+        .join(SplitExecution, SplitExecution.id == SplitExecutionItem.execution_id)
+        .where(SplitExecutionItem.rule_id == rule_id, SplitExecution.user_id == owner_id)
+    )
+    total = session.scalar(select(func.count()).select_from(query.subquery()))
+    rows = session.execute(
+        query.order_by(
+            SplitExecution.created_at.desc(), SplitExecution.id, SplitExecutionItem.ordinal
+        )
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    latest = _latest_transfers(session, [item for item, _ in rows])
+    return {
+        "total": total or 0,
+        "limit": limit,
+        "offset": offset,
+        "items": [
+            {
+                "execution_id": execution.id,
+                "source": _source(execution),
+                "salary_payment_id": execution.salary_payment_id,
+                "trigger": execution.trigger,
+                "execution_status": execution.status,
+                "currency": execution.currency,
+                "started_at": execution.started_at,
+                "completed_at": execution.completed_at,
+                "rule_name": item.rule_snapshot.get("name"),
+                "method": item.rule_snapshot.get("method"),
+                "rule_value": item.rule_snapshot.get("value"),
+                "destination_type": item.destination_type,
+                "destination_id": item.destination_id,
+                "destination_name": item.destination_snapshot.get("name"),
+                "requested_kobo": item.requested_kobo,
+                "allocated_kobo": item.allocated_kobo,
+                "status": item.status,
+                "reason": item.reason,
+                "transaction_id": _transaction_id(item, latest.get(item.id)),
+                "receipt_available": item.status == "success",
+            }
+            for item, execution in rows
         ],
     }
 

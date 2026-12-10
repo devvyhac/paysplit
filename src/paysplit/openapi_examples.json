@@ -2162,5 +2162,37 @@
    "country": "NG",
    "phone": "08000000000"
   }
+ },
+ "GET /api/v1/rules/{rule_id}/executions": {
+  "status": "200",
+  "response": {
+   "total": 1,
+   "limit": 20,
+   "offset": 0,
+   "items": [
+    {
+     "execution_id": "d34d1b2f-ec57-44c5-a5fb-ff2c38dbb050",
+     "source": "salary",
+     "salary_payment_id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+     "trigger": "automatic",
+     "execution_status": "successful",
+     "currency": "NGN",
+     "started_at": "2026-12-10T10:37:37.105256+01:00",
+     "completed_at": "2026-12-10T10:37:37.172719+01:00",
+     "rule_name": "Savings",
+     "method": "percentage",
+     "rule_value": 2000,
+     "destination_type": "wallet",
+     "destination_id": "6b0f2a4e-8a8e-4d0e-9c53-3f0a4b1f7c21",
+     "destination_name": "Savings",
+     "requested_kobo": 2000000,
+     "allocated_kobo": 2000000,
+     "status": "success",
+     "reason": null,
+     "transaction_id": "allocation-9c1d7a52-2f4b-4a63-8d0e-5b7f1c2a9e44",
+     "receipt_available": true
+    }
+   ]
+  }
  }
 }

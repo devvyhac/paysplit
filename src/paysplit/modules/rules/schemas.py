@@ -70,3 +70,37 @@ class SplitRuleResponse(BaseResponse):
     deleted_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+class RuleExecutionResponse(BaseResponse):
+    """What one split run did for a rule, as the rule and destination were at the time."""
+
+    execution_id: uuid.UUID
+    # "balance": the leftover salary-account balance, with no salary payment behind it.
+    source: str
+    salary_payment_id: uuid.UUID | None
+    trigger: str
+    execution_status: str
+    currency: str
+    started_at: datetime
+    completed_at: datetime | None
+    rule_name: str | None
+    method: str | None
+    rule_value: int | None
+    destination_type: str
+    destination_id: uuid.UUID
+    destination_name: str | None
+    requested_kobo: int
+    allocated_kobo: int
+    status: str
+    reason: str | None
+    # The entry in /transactions; none for a skipped rule.
+    transaction_id: str | None
+    receipt_available: bool
+
+
+class RuleExecutionListResponse(BaseResponse):
+    total: int
+    limit: int
+    offset: int
+    items: list[RuleExecutionResponse]

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
 from paysplit.common.db import get_db
@@ -13,10 +14,12 @@ from paysplit.modules.auth.dependencies import current_user, require_verified_em
 from paysplit.modules.auth.models import User
 from paysplit.modules.rules import service
 from paysplit.modules.rules.schemas import (
+    RuleExecutionListResponse,
     SplitRuleCreateRequest,
     SplitRuleResponse,
     SplitRuleUpdateRequest,
 )
+from paysplit.modules.splits import service as split_service
 
 ERROR_RESPONSE = {"model": ErrorEnvelope}
 router = APIRouter(prefix="/rules", tags=["Split Rules"], responses={401: ERROR_RESPONSE})
@@ -60,6 +63,24 @@ def get_rule(
     session: Session = Depends(get_db),
 ) -> SplitRuleResponse:
     return service.get_rule(session, user, rule_id)
+
+
+@router.get(
+    "/{rule_id}/executions",
+    response_model=RuleExecutionListResponse,
+    responses={code: ERROR_RESPONSE for code in (403, 404, 422)},
+)
+def list_rule_executions(
+    rule_id: uuid.UUID,
+    user: User = Depends(require_verified_email),
+    session: Session = Depends(get_db),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """List what each split run did for this rule, newest first, including after deletion."""
+    return split_service.list_rule_executions(
+        session, owner_id=user.id, rule_id=rule_id, limit=limit, offset=offset
+    )
 
 
 @router.patch(

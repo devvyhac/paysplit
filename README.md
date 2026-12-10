@@ -404,7 +404,7 @@ Errors use one envelope: `{"error": {"code", "message", "details", "request_id"}
 | Wallets | `GET`, `POST /wallets`, `GET`, `PATCH`, `DELETE /wallets/{id}`, `POST /wallets/{id}/move-to-salary` |
 | Salary payments and balances | `GET /salary-payments`, `/salary-payments/{id}`, `GET /balances` |
 | Banks and beneficiaries | `GET /banks`, `POST /beneficiaries/resolve`, `GET`, `POST /beneficiaries`, `GET`, `PATCH`, `DELETE /beneficiaries/{id}` |
-| Rules | `GET`, `POST /rules`, `GET`, `PATCH`, `DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause`, `/resume` |
+| Rules | `GET`, `POST /rules`, `GET`, `PATCH`, `DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause`, `/resume`, `GET /rules/{id}/executions` |
 | Splits | `POST /splits/preview`, `POST /splits/run-now`, `GET /splits`, `GET /splits/{id}`, `POST /splits/{id}/retry-failed` |
 | Transactions | `GET /transactions`, `/transactions/statement`, `/transactions/{id}`, `/transactions/{id}/receipt` |
 | Notifications | `GET /notifications`, `POST /notifications/{id}/read` |

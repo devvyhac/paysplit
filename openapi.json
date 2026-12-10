@@ -3966,6 +3966,207 @@
         "title": "ResolvedAccountResponse",
         "type": "object"
       },
+      "RuleExecutionListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RuleExecutionResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "limit",
+          "offset",
+          "items"
+        ],
+        "title": "RuleExecutionListResponse",
+        "type": "object"
+      },
+      "RuleExecutionResponse": {
+        "description": "What one split run did for a rule, as the rule and destination were at the time.",
+        "properties": {
+          "allocated_kobo": {
+            "title": "Allocated Kobo",
+            "type": "integer"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "destination_id": {
+            "format": "uuid",
+            "title": "Destination Id",
+            "type": "string"
+          },
+          "destination_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Name"
+          },
+          "destination_type": {
+            "title": "Destination Type",
+            "type": "string"
+          },
+          "execution_id": {
+            "format": "uuid",
+            "title": "Execution Id",
+            "type": "string"
+          },
+          "execution_status": {
+            "title": "Execution Status",
+            "type": "string"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "receipt_available": {
+            "title": "Receipt Available",
+            "type": "boolean"
+          },
+          "requested_kobo": {
+            "title": "Requested Kobo",
+            "type": "integer"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Name"
+          },
+          "rule_value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Value"
+          },
+          "salary_payment_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Salary Payment Id"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "transaction_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transaction Id"
+          },
+          "trigger": {
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "execution_id",
+          "source",
+          "salary_payment_id",
+          "trigger",
+          "execution_status",
+          "currency",
+          "started_at",
+          "completed_at",
+          "rule_name",
+          "method",
+          "rule_value",
+          "destination_type",
+          "destination_id",
+          "destination_name",
+          "requested_kobo",
+          "allocated_kobo",
+          "status",
+          "reason",
+          "transaction_id",
+          "receipt_available"
+        ],
+        "title": "RuleExecutionResponse",
+        "type": "object"
+      },
       "RuleResponse": {
         "properties": {
           "beneficiary_id": {
@@ -14944,6 +15145,195 @@
           }
         ],
         "summary": "Activate Rule",
+        "tags": [
+          "Split Rules"
+        ]
+      }
+    },
+    "/api/v1/rules/{rule_id}/executions": {
+      "get": {
+        "description": "List what each split run did for this rule, newest first, including after deletion.",
+        "operationId": "list_rule_executions_api_v1_rules__rule_id__executions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Rule Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "allocated_kobo": 2000000,
+                      "completed_at": "2026-12-10T10:37:37.172719+01:00",
+                      "currency": "NGN",
+                      "destination_id": "6b0f2a4e-8a8e-4d0e-9c53-3f0a4b1f7c21",
+                      "destination_name": "Savings",
+                      "destination_type": "wallet",
+                      "execution_id": "d34d1b2f-ec57-44c5-a5fb-ff2c38dbb050",
+                      "execution_status": "successful",
+                      "method": "percentage",
+                      "reason": null,
+                      "receipt_available": true,
+                      "requested_kobo": 2000000,
+                      "rule_name": "Savings",
+                      "rule_value": 2000,
+                      "salary_payment_id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+                      "source": "salary",
+                      "started_at": "2026-12-10T10:37:37.105256+01:00",
+                      "status": "success",
+                      "transaction_id": "allocation-9c1d7a52-2f4b-4a63-8d0e-5b7f1c2a9e44",
+                      "trigger": "automatic"
+                    }
+                  ],
+                  "limit": 20,
+                  "offset": 0,
+                  "total": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuleExecutionListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "INVALID_TOKEN": {
+                    "value": {
+                      "error": {
+                        "code": "INVALID_TOKEN",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  },
+                  "MISSING_TOKEN": {
+                    "value": {
+                      "error": {
+                        "code": "MISSING_TOKEN",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "MISSING_TOKEN, INVALID_TOKEN"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "EMAIL_NOT_VERIFIED": {
+                    "value": {
+                      "error": {
+                        "code": "EMAIL_NOT_VERIFIED",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "EMAIL_NOT_VERIFIED"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "SPLIT_RULE_NOT_FOUND": {
+                    "value": {
+                      "error": {
+                        "code": "SPLIT_RULE_NOT_FOUND",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "SPLIT_RULE_NOT_FOUND"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "VALIDATION_ERROR": {
+                    "value": {
+                      "error": {
+                        "code": "VALIDATION_ERROR",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "VALIDATION_ERROR"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Rule Executions",
         "tags": [
           "Split Rules"
         ]
