@@ -268,6 +268,33 @@ With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
 
 There is no admin signup. See [Admin accounts](#admin-accounts).
 
+### Paying in through Paystack's demo bank
+
+To test a pay-in that goes through Paystack itself, send test money to the salary account from the
+[Paystack demo bank](https://demobank.paystackintegrations.com/). No real money moves.
+
+Set up PaySplit first:
+
+1. Use `PAYMENT_PROVIDER=paystack`, `PAYOUT_FUNDING_MODE=verified_funds`, an `sk_test_` key and a
+   database of its own (see [funding mode](#payment-provider-and-funding-mode)). Leave
+   `PAYSTACK_DVA_PREFERRED_BANK` blank or set it to `test-bank`.
+2. In the Paystack dashboard, set the **test** webhook URL to
+   `https://<your-host>/api/v1/webhooks/payments`. A local server needs a public tunnel (see
+   [webhook forwarder](#paystack-webhook-forwarder-optional)).
+3. Complete KYC so that a salary account is opened, and note its account number
+   (`GET /api/v1/salary-account`). Create and activate your split rules.
+
+Then, in the demo bank:
+
+1. Choose **Test Bank** as the beneficiary bank.
+2. Enter the salary account number as the beneficiary account and check the account name it shows.
+3. Enter an amount, add a narration if you like, and continue.
+4. Confirm the details and enter the test PIN `0000`.
+
+Paystack then sends a `charge.success` webhook. PaySplit verifies it, credits the salary account
+and, if a rule is active, splits the payment. Beneficiary payouts are real Paystack test-mode
+transfers unless [mock payouts](#mock-payouts-test-mode) are on.
+
 ## Salary account setup
 
 A verification that becomes `approved` queues a `provision_salary_account` job, so the worker
