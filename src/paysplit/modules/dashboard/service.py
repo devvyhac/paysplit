@@ -237,7 +237,10 @@ def _prompts(
     if kyc.overall_status != "approved":
         message = {
             "await_verification": "Your identity check is being reviewed.",
-            "restart_kyc": "Your identity check did not pass. Start it again.",
+            "restart_kyc": {
+                "action_required": "Your identity check needs your attention. Start it again.",
+                "reverification_required": "Your verification has expired. Verify again.",
+            }.get(kyc.overall_status, "Your identity check did not pass. Start it again."),
         }.get(kyc.next_action, "Verify your identity to receive salary and split it.")
         prompts.append(("verify_identity", message))
     elif account is None or account.retry_allowed:

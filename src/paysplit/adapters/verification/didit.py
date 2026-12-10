@@ -26,6 +26,16 @@ logger = get_logger(__name__)
 _VERIFIED_STATUSES = {"approved", "verified", "passed", "completed", "success"}
 _FAILED_STATUSES = {"declined", "rejected", "failed", "invalid", "error"}
 
+# Session statuses are case-sensitive in Didit's documentation; webhooks are compared lower-cased:
+# https://docs.didit.me/integration/verification-statuses
+# "Resubmitted": a reviewer asks for steps to be redone. "Expired" and "Abandoned": the session
+# ended unfinished. "Kyc Expired": a previously approved document passed its expiry date.
+_ACTION_REQUIRED_REASONS = {
+    "resubmitted": "Part of your identity check must be redone. Start verification again.",
+    "expired": "Your identity check expired before you finished it. Start verification again.",
+    "abandoned": "Your identity check was not finished. Start verification again.",
+}
+
 # Both services face-match the selfie against the enrolment photo held on the identity record:
 # https://docs.didit.me/api-reference/database-validation/nigeria/bank-verification-number
 # https://docs.didit.me/api-reference/database-validation/nigeria/national-id-facial
@@ -219,9 +229,13 @@ class DiditVerificationAdapter:
             failure_reason = liveness.failure_reason
         else:
             identity_status = StepStatus.PENDING.value
-            liveness_status = StepStatus.PENDING_REVIEW.value
             failure_reason = "Identity details could not be confirmed. Check them and try again."
-        overall = derive_overall_status(identity_status, liveness_status)
+        # An unsaved lookup is reviewed by nobody: an unconfirmed result is the user's to fix.
+        overall = (
+            KycStatus.ACTION_REQUIRED
+            if identity_status == StepStatus.PENDING.value
+            else derive_overall_status(identity_status, liveness_status)
+        )
         return VerificationStartResult(
             provider=self.provider_name,
             provider_reference=None,
@@ -447,11 +461,14 @@ class DiditVerificationAdapter:
             liveness_status = StepStatus.FAILED.value
             overall_status = KycStatus.REJECTED
             failure_reason = failure_reason or "Verification was declined by provider."
-        elif raw_status in {"reverification_required", "expired", "abandoned"}:
+        elif raw_status == "kyc expired":
             overall_status = KycStatus.REVERIFICATION_REQUIRED
-        elif raw_status in {"action_required", "otp_required"}:
-            identity_status = StepStatus.ACTION_REQUIRED.value
+            failure_reason = (
+                failure_reason or "Your identity document has expired. Verify your identity again."
+            )
+        elif raw_status in _ACTION_REQUIRED_REASONS:
             overall_status = KycStatus.ACTION_REQUIRED
+            failure_reason = failure_reason or _ACTION_REQUIRED_REASONS[raw_status]
         else:
             liveness_status = StepStatus.PENDING_REVIEW.value
             overall_status = KycStatus.PENDING_REVIEW

@@ -21,8 +21,11 @@ from tests.integration.test_split_execution import _prepare, split_api  # noqa: 
 from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
 from paysplit.adapters.verification.didit import DiditVerificationAdapter
 from paysplit.adapters.verification.router import VerificationRouter
+from paysplit.common.errors import ForbiddenError
 from paysplit.main import create_app
+from paysplit.modules.auth.models import User
 from paysplit.modules.kyc.models import KycVerification
+from paysplit.modules.kyc.service import assert_kyc_approved
 from paysplit.modules.notifications.models import Notification
 from paysplit.worker import run_once
 
@@ -206,7 +209,7 @@ def test_callback_without_a_stored_reference_matches_on_vendor_data(kyc_api, pg_
     )
     for who in (headers, other_headers):
         started = _start(client, who, id_type="nin", selfie_image=SELFIE)
-        assert started["overall_status"] == "pending_review"
+        assert started["overall_status"] == "action_required"
 
     for stranger in ("", "not-a-uuid", str(uuid.uuid4())):
         _webhook(client, settings, {"status": "Approved", "vendor_data": stranger})
@@ -282,3 +285,111 @@ def test_split_with_a_skipped_rule_is_not_also_reported_as_completed(
     _work(pg_session_factory, _Outbox(), SimulatedPaymentAdapter())
 
     assert [n.type for n in _notifications(pg_session_factory, "split_")] == ["split_partial"]
+
+
+def _gate(factory, user) -> dict | None:
+    """What the money gate says: None when the owner may transact."""
+    with factory() as session:
+        try:
+            assert_kyc_approved(session, session.get(User, user.id), action="split_execution")
+        except ForbiddenError as refused:
+            return refused.details
+    return None
+
+
+def _status(client, headers) -> tuple[str, str]:
+    body = client.get("/api/v1/kyc/status", headers=headers).json()
+    return body["overall_status"], body["next_action"]
+
+
+def test_unconfirmed_identity_asks_the_user_to_act_and_to_start_again(kyc_api, pg_session_factory):
+    client, app, settings = kyc_api
+    user, headers = _onboard(kyc_api, pg_session_factory, "act@example.test", match="partial")
+
+    started = _start(client, headers, id_type="nin", selfie_image=SELFIE)
+
+    assert (started["overall_status"], started["next_action"]) == (
+        "action_required",
+        "restart_kyc",
+    )
+    assert started["failure_reason"]
+    assert _gate(pg_session_factory, user)["next_step"] == "restart_kyc"
+    prompts = client.get("/api/v1/dashboard", headers=headers).json()["prompts"]
+    assert "needs your attention" in prompts[0]["message"]
+
+    app.state.verification_router = VerificationRouter({"NG": _didit(settings)})
+    assert _start(client, headers, id_type="nin", selfie_image=SELFIE)["overall_status"] == (
+        "approved"
+    )
+    assert _gate(pg_session_factory, user) is None
+
+
+def test_expired_document_withdraws_approval_until_verified_again(kyc_api, pg_session_factory):
+    client, _app, settings = kyc_api
+    user, headers = _onboard(kyc_api, pg_session_factory, "expiry@example.test")
+    _start(client, headers, id_type="bvn", selfie_image=SELFIE)
+    assert _gate(pg_session_factory, user) is None
+
+    # A session that only ran out says nothing about an approval already given.
+    for status in ("Expired", "Abandoned", "Resubmitted", "Declined"):
+        _webhook(client, settings, {"status": status, "vendor_data": str(user.id)})
+    assert _status(client, headers) == ("approved", "complete")
+
+    payload = {"status": "Kyc Expired", "session_id": "s-exp", "vendor_data": str(user.id)}
+    _webhook(client, settings, payload)
+
+    assert _status(client, headers) == ("reverification_required", "restart_kyc")
+    assert _gate(pg_session_factory, user) == {
+        "next_step": "restart_kyc",
+        "action": "split_execution",
+        "overall_status": "reverification_required",
+    }
+    assert [n.type for n in _notifications(pg_session_factory, "kyc")] == [
+        "kyc_approved",
+        "kyc_reverification_required",
+    ]
+    # It can only withdraw: a later approval naming the user alone does not restore it.
+    _webhook(client, settings, {"status": "Approved", "vendor_data": str(user.id)})
+    assert _status(client, headers)[0] == "reverification_required"
+
+    assert _start(client, headers, id_type="bvn", selfie_image=SELFIE)["overall_status"] == (
+        "approved"
+    )
+    assert _gate(pg_session_factory, user) is None
+
+
+def test_resubmission_request_reopens_a_session_and_approval_closes_it(kyc_api, pg_session_factory):
+    client, _app, settings = kyc_api
+    user, headers = _onboard(kyc_api, pg_session_factory, "redo@example.test")
+    with pg_session_factory() as session:
+        session.add(
+            KycVerification(
+                user_id=user.id,
+                provider="didit",
+                provider_reference="s-redo",
+                overall_status="rejected",
+                id_type="nin",
+                identifier_encrypted="unused",
+                identifier_last4="4455",
+                identity_status="failed",
+                liveness_status="passed",
+            )
+        )
+        session.commit()
+
+    def send(status: str) -> None:
+        _webhook(client, settings, {"status": status, "session_id": "s-redo"})
+
+    # Running out cannot reopen a rejection.
+    send("Abandoned")
+    assert _status(client, headers) == ("rejected", "restart_kyc")
+
+    send("Resubmitted")
+    assert _status(client, headers) == ("action_required", "restart_kyc")
+    assert _gate(pg_session_factory, user)["overall_status"] == "action_required"
+    send("In Progress")
+    assert _status(client, headers)[0] == "action_required"
+
+    send("Approved")
+    assert _status(client, headers) == ("approved", "complete")
+    assert _gate(pg_session_factory, user) is None

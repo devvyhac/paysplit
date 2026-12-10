@@ -68,7 +68,8 @@ def derive_next_action(
     if overall_status == KycStatus.NOT_STARTED:
         return "start_kyc"
     if overall_status == KycStatus.ACTION_REQUIRED:
-        return "submit_code"
+        # Only a challenge code can be finished in place; anything else starts over.
+        return "submit_code" if identity_status == StepStatus.ACTION_REQUIRED else "restart_kyc"
     if overall_status == KycStatus.APPROVED:
         return "complete"
     if overall_status in {KycStatus.REJECTED, KycStatus.REVERIFICATION_REQUIRED}:

@@ -79,6 +79,14 @@ def _can_retry_standalone_lookup(ver: KycVerification) -> bool:
     return unconfirmed or without_liveness
 
 
+def _next_action(ver: KycVerification) -> str:
+    if _can_retry_standalone_lookup(ver):
+        return "restart_kyc"
+    return derive_next_action(
+        KycStatus(ver.overall_status), ver.identity_status, ver.liveness_status
+    )
+
+
 def _to_status_response(ver: KycVerification | None) -> KycStatusResponse:
     if ver is None:
         return KycStatusResponse(
@@ -99,11 +107,7 @@ def _to_status_response(ver: KycVerification | None) -> KycStatusResponse:
         identity_status=ver.identity_status,
         liveness_status=ver.liveness_status,
         tier=ver.tier,
-        next_action=(
-            "restart_kyc"
-            if _can_retry_standalone_lookup(ver)
-            else derive_next_action(overall, ver.identity_status, ver.liveness_status)
-        ),
+        next_action=_next_action(ver),
         failure_reason=ver.failure_reason,
     )
 
@@ -122,7 +126,7 @@ def _check_can_start(existing: KycVerification | None) -> None:
             code="KYC_ALREADY_APPROVED",
             message="KYC verification is already approved.",
         )
-    if existing is None or _can_retry_standalone_lookup(existing):
+    if existing is None or _next_action(existing) == "restart_kyc":
         return
     if existing.overall_status in {
         KycStatus.IN_PROGRESS.value,
@@ -460,22 +464,25 @@ def _unreferenced_verification(
 
     Didit's standalone checks return no reference, so the callback is matched on the user id we
     sent as `vendor_data`. Only the user's latest check qualifies, and only while it is undecided.
+    The exception is an expired document, which withdraws an approval and can never grant one.
     """
     try:
         user_id = uuid.UUID(event.user_reference or "")
     except ValueError:
         return None
     ver = _latest_verification(session, user_id, for_update=True)
+    open_to = {
+        KycStatus.IN_PROGRESS.value,
+        KycStatus.PENDING_REVIEW.value,
+        KycStatus.ACTION_REQUIRED.value,
+    }
+    if event.overall_status == KycStatus.REVERIFICATION_REQUIRED:
+        open_to.add(KycStatus.APPROVED.value)
     if (
         ver is None
         or ver.provider != event.provider
         or ver.provider_reference is not None
-        or ver.overall_status
-        not in {
-            KycStatus.IN_PROGRESS.value,
-            KycStatus.PENDING_REVIEW.value,
-            KycStatus.ACTION_REQUIRED.value,
-        }
+        or ver.overall_status not in open_to
     ):
         return None
     return ver
@@ -508,6 +515,19 @@ def apply_webhook_event(
         and event.overall_status != KycStatus.REVERIFICATION_REQUIRED
     ):
         return ver
+    # A session that merely ran out cannot reopen a rejection; a reviewer's resubmission can.
+    if (
+        ver.overall_status == KycStatus.REJECTED.value
+        and event.overall_status == KycStatus.ACTION_REQUIRED
+        and event.raw_status != "resubmitted"
+    ):
+        return ver
+    # Neither status is a result, so the user's pending action still stands.
+    if ver.overall_status == KycStatus.ACTION_REQUIRED.value and event.raw_status in {
+        "not started",
+        "in progress",
+    }:
+        return ver
 
     if event.identity_status is not None and (
         (
@@ -533,6 +553,11 @@ def apply_webhook_event(
         new_overall = KycStatus.REVERIFICATION_REQUIRED
         ver.identity_status = StepStatus.NOT_STARTED.value
         ver.liveness_status = StepStatus.NOT_STARTED.value
+    elif event.overall_status == KycStatus.ACTION_REQUIRED:
+        # Pending, so that an approval after the redone steps can still pass the identity.
+        new_overall = KycStatus.ACTION_REQUIRED
+        ver.identity_status = StepStatus.PENDING.value
+        ver.liveness_status = StepStatus.NOT_STARTED.value
     else:
         new_overall = derive_overall_status(ver.identity_status, ver.liveness_status)
 
@@ -540,7 +565,11 @@ def apply_webhook_event(
     if new_overall == KycStatus.APPROVED:
         ver.tier = "verified"
         ver.failure_reason = None
-    elif new_overall in {KycStatus.REJECTED, KycStatus.REVERIFICATION_REQUIRED}:
+    elif new_overall in {
+        KycStatus.ACTION_REQUIRED,
+        KycStatus.REJECTED,
+        KycStatus.REVERIFICATION_REQUIRED,
+    }:
         ver.tier = "unverified"
         ver.failure_reason = event.failure_reason or ver.failure_reason
 
@@ -582,15 +611,7 @@ def assert_kyc_approved(
 
     ver = _latest_verification(session, user.id, for_update=for_update)
     if ver is None or ver.overall_status != KycStatus.APPROVED.value:
-        next_step = (
-            "start_kyc"
-            if ver is None
-            else derive_next_action(
-                KycStatus(ver.overall_status),
-                ver.identity_status,
-                ver.liveness_status,
-            )
-        )
+        next_step = "start_kyc" if ver is None else _next_action(ver)
         raise ForbiddenError(
             code="KYC_REQUIRED",
             message="Complete and pass KYC verification before performing this action.",
@@ -641,15 +662,7 @@ def assert_can_disburse(
 
     ver = _latest_verification(session, user.id, for_update=for_update)
     if ver is None or ver.overall_status != KycStatus.APPROVED.value:
-        next_step = (
-            "start_kyc"
-            if ver is None
-            else derive_next_action(
-                KycStatus(ver.overall_status),
-                ver.identity_status,
-                ver.liveness_status,
-            )
-        )
+        next_step = "start_kyc" if ver is None else _next_action(ver)
         raise ForbiddenError(
             code="KYC_REQUIRED",
             message="Complete and pass KYC verification before performing this action.",

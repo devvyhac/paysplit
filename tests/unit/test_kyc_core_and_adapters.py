@@ -71,6 +71,7 @@ def test_derive_overall_status_and_next_action() -> None:
         derive_next_action(KycStatus.ACTION_REQUIRED, "action_required", "not_started")
         == "submit_code"
     )
+    assert derive_next_action(KycStatus.ACTION_REQUIRED, "pending", "not_started") == "restart_kyc"
     assert derive_next_action(KycStatus.IN_PROGRESS, "passed", "not_started") == "submit_liveness"
     assert (
         derive_next_action(KycStatus.PENDING_REVIEW, "passed", "pending_review")
@@ -236,9 +237,13 @@ def test_didit_adapter_error_mapping_non_json_and_webhook_statuses() -> None:
     )
     assert declined.overall_status == KycStatus.REJECTED
     reverify = adapter.parse_webhook(
-        payload={"webhook_id": "w2", "session_id": "s1", "status": "reverification_required"}
+        payload={"webhook_id": "w2", "session_id": "s1", "status": "Kyc Expired"}
     )
     assert reverify.overall_status == KycStatus.REVERIFICATION_REQUIRED
+    for status in ("Resubmitted", "Expired", "Abandoned"):
+        redo = adapter.parse_webhook(payload={"session_id": "s1", "status": status})
+        assert redo.overall_status == KycStatus.ACTION_REQUIRED, status
+        assert redo.failure_reason
 
 
 _FULL = {"identification_number": "full_match", "full_name": "full_match"}
@@ -256,11 +261,11 @@ _FULL = {"identification_number": "full_match", "full_name": "full_match"}
     [
         ("Approved", "full_match", _FULL, KycStatus.APPROVED),
         ("Declined", "no_match", {}, KycStatus.REJECTED),
-        ("In Review", "partial_match", _FULL | {"full_name": "no_match"}, "pending_review"),
+        ("In Review", "partial_match", _FULL | {"full_name": "no_match"}, "action_required"),
         # The number alone, without a confirmed name, never passes.
-        ("Approved", "full_match", {"identification_number": "full_match"}, "pending_review"),
-        ("Approved", "full_match", _FULL | {"full_name": "partial_match"}, "pending_review"),
-        ("In Review", None, {}, "pending_review"),
+        ("Approved", "full_match", {"identification_number": "full_match"}, "action_required"),
+        ("Approved", "full_match", _FULL | {"full_name": "partial_match"}, "action_required"),
+        ("In Review", None, {}, "action_required"),
     ],
 )
 def test_didit_nigeria_multipart(
