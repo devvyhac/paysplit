@@ -16,6 +16,7 @@ from paysplit.common.security import mask_identifier
 from paysplit.core.ledger_rules import AccountType, plan_salary_pay_in
 from paysplit.core.money import Money
 from paysplit.modules.audit import service as audit_service
+from paysplit.modules.auth.models import CLOSED_STATUS, User
 from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.notifications import money_events
@@ -100,6 +101,11 @@ def process_pay_in_webhook(
         )
         return "unmatched"
 
+    # Closing an account holds this lock, so the pay-in lands wholly before or after it.
+    owner_status = session.scalar(
+        select(User.status).where(User.id == collection_account.user_id).with_for_update()
+    )
+
     payment = SalaryPayment(
         user_id=collection_account.user_id,
         collection_account_id=collection_account.id,
@@ -152,17 +158,19 @@ def process_pay_in_webhook(
     payment.ledger_transaction_id = ledger_tx.id
     session.flush()
 
-    enqueue_job(
-        session,
-        job_type=JOB_TYPE_EXECUTE_SPLIT,
-        idempotency_key=f"split:{payment.id}",
-        payload={
-            "salary_payment_id": str(payment.id),
-            "user_id": str(collection_account.user_id),
-            "amount_kobo": event.amount_kobo,
-            "currency": event.currency,
-        },
-    )
+    # Money sent to a closed account is held for its owner, never split.
+    if owner_status != CLOSED_STATUS:
+        enqueue_job(
+            session,
+            job_type=JOB_TYPE_EXECUTE_SPLIT,
+            idempotency_key=f"split:{payment.id}",
+            payload={
+                "salary_payment_id": str(payment.id),
+                "user_id": str(collection_account.user_id),
+                "amount_kobo": event.amount_kobo,
+                "currency": event.currency,
+            },
+        )
     money_events.salary_received(session, payment=payment)
     audit_service.record(
         session,

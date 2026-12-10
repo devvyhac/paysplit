@@ -104,3 +104,30 @@ def render_monthly_split_summary(
         lines.append("Some payouts were test-mode: no money reached a bank account for them.")
     lines.append("You can turn this monthly summary off in your notification preferences.")
     return _render(f"Your split summary for {name}", first_name, lines)
+
+
+def render_account_closed(*, first_name: str, closed_at: datetime) -> tuple[str, str, str]:
+    return _render(
+        "Your PaySplit account is closed",
+        first_name,
+        [
+            f"Your account was closed on {_format_time(closed_at)}. You can no longer sign in.",
+            "We keep your financial records as required.",
+            "Ask your employer to stop paying into your PaySplit salary account.",
+            "If you did not close your account, contact PaySplit support now.",
+        ],
+    )
+
+
+def render_closed_account_funds(*, first_name: str, amount: Money) -> tuple[str, str, str]:
+    value = format_amount(amount)
+    return _render(
+        f"Money received for your closed account: {value}",
+        first_name,
+        [
+            f"{value} reached your PaySplit salary account after it was closed.",
+            "It has not been split or sent anywhere. We are holding it for you.",
+            "Contact PaySplit support to have it returned, and ask the sender to stop "
+            "paying into this account.",
+        ],
+    )

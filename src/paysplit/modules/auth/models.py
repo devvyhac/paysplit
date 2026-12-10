@@ -21,6 +21,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from paysplit.common.db import Base, TimestampMixin
 
+# `users.status` of an account its owner closed: no sign-in, records kept.
+CLOSED_STATUS = "disabled"
+
 
 class User(TimestampMixin, Base):
     """Registered PaySplit user (customer or admin)."""

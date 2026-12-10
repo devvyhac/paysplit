@@ -212,7 +212,7 @@ def test_inactive_user_gets_split_domain_status(split_api, pg_session_factory):
     client, user, headers, _settings = split_api
     _wallet_id, payment_id = _prepare(split_api, pg_session_factory, "inactive-owner")
     with pg_session_factory() as session:
-        session.execute(update(User).where(User.id == user.id).values(status="disabled"))
+        session.execute(update(User).where(User.id == user.id).values(status="suspended"))
         session.commit()
 
     preview = client.post(

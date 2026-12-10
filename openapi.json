@@ -1599,6 +1599,48 @@
         "title": "ChangePasswordRequest",
         "type": "object"
       },
+      "CloseAccountRequest": {
+        "additionalProperties": false,
+        "description": "Close the signed-in user's account. Needs the password again and an explicit yes.",
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "current_password": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Current Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "confirm"
+        ],
+        "title": "CloseAccountRequest",
+        "type": "object"
+      },
+      "CloseAccountResponse": {
+        "properties": {
+          "closed_at": {
+            "format": "date-time",
+            "title": "Closed At",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "closed_at"
+        ],
+        "title": "CloseAccountResponse",
+        "type": "object"
+      },
       "CustomerDetailResponse": {
         "properties": {
           "account_name": {
@@ -13283,6 +13325,225 @@
           }
         ],
         "summary": "Update Me",
+        "tags": [
+          "Users"
+        ]
+      }
+    },
+    "/api/v1/me/close-account": {
+      "post": {
+        "description": "Close the caller's account: sign-in is disabled and financial records are kept.",
+        "operationId": "close_account_api_v1_me_close_account_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "confirm": true,
+                "current_password": "Local-Placeholder-1"
+              },
+              "schema": {
+                "$ref": "#/components/schemas/CloseAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "closed_at": "2026-12-10T12:40:44.787345Z",
+                  "message": "Your account is closed. Your financial records are kept."
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CloseAccountResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "INVALID_CURRENT_PASSWORD": {
+                    "value": {
+                      "error": {
+                        "code": "INVALID_CURRENT_PASSWORD",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "INVALID_CURRENT_PASSWORD"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "INVALID_TOKEN": {
+                    "value": {
+                      "error": {
+                        "code": "INVALID_TOKEN",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  },
+                  "MISSING_TOKEN": {
+                    "value": {
+                      "error": {
+                        "code": "MISSING_TOKEN",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "MISSING_TOKEN, INVALID_TOKEN"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "ADMIN_CLOSURE_NOT_ALLOWED": {
+                    "value": {
+                      "error": {
+                        "code": "ADMIN_CLOSURE_NOT_ALLOWED",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  },
+                  "EMAIL_NOT_VERIFIED": {
+                    "value": {
+                      "error": {
+                        "code": "EMAIL_NOT_VERIFIED",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "EMAIL_NOT_VERIFIED, ADMIN_CLOSURE_NOT_ALLOWED"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "ACCOUNT_CLOSURE_BLOCKED": {
+                    "value": {
+                      "error": {
+                        "code": "ACCOUNT_CLOSURE_BLOCKED",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "ACCOUNT_CLOSURE_BLOCKED"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "REQUEST_TOO_LARGE": {
+                    "value": {
+                      "error": {
+                        "code": "REQUEST_TOO_LARGE",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "REQUEST_TOO_LARGE"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "VALIDATION_ERROR": {
+                    "value": {
+                      "error": {
+                        "code": "VALIDATION_ERROR",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "VALIDATION_ERROR"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "RATE_LIMIT_EXCEEDED": {
+                    "value": {
+                      "error": {
+                        "code": "RATE_LIMIT_EXCEEDED",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "RATE_LIMIT_EXCEEDED"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Close Account",
         "tags": [
           "Users"
         ]

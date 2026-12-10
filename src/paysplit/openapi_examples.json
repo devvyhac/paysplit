@@ -1526,6 +1526,17 @@
    "name": "Rainy day"
   }
  },
+ "POST /api/v1/me/close-account": {
+  "status": "200",
+  "request": {
+   "current_password": "Local-Placeholder-1",
+   "confirm": true
+  },
+  "response": {
+   "message": "Your account is closed. Your financial records are kept.",
+   "closed_at": "2026-12-10T12:40:44.787345Z"
+  }
+ },
  "POST /api/v1/admin/simulated-pay-ins": {
   "status": "201",
   "response": {

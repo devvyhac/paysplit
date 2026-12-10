@@ -78,6 +78,11 @@ ERRORS: dict[str, dict[int, str]] = {
     "PATCH /me": {422: "COUNTRY_REQUIRED INVALID_PHONE"},
     "PUT /me/profile": {409: "PROFILE_CONFLICT"},
     "PUT /me/expected-salary-day": {422: "PROFILE_REQUIRED"},
+    "POST /me/close-account": {
+        400: "INVALID_CURRENT_PASSWORD",
+        403: "ADMIN_CLOSURE_NOT_ALLOWED",
+        409: "ACCOUNT_CLOSURE_BLOCKED",
+    },
     "POST /kyc/start": {
         **_KYC_PROVIDER,
         400: "KYC_VERIFICATION_FAILED",

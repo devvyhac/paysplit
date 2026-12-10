@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from typing import Literal
 
 import phonenumbers
 from pydantic import Field, field_validator, model_validator
@@ -111,3 +112,15 @@ class ExpectedSalaryDayRequest(BaseRequest):
 class ExpectedSalaryDayResponse(BaseResponse):
     expected_salary_day: int
     next_expected_salary_date: date
+
+
+class CloseAccountRequest(BaseRequest):
+    """Close the signed-in user's account. Needs the password again and an explicit yes."""
+
+    current_password: str = Field(min_length=1, max_length=128)
+    confirm: Literal[True]
+
+
+class CloseAccountResponse(BaseResponse):
+    message: str
+    closed_at: datetime

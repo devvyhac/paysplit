@@ -13,7 +13,7 @@ from paysplit.common.config import Settings
 from paysplit.common.db import get_db
 from paysplit.common.errors import ForbiddenError, UnauthorizedError
 from paysplit.common.security import decode_access_token
-from paysplit.modules.auth.models import User
+from paysplit.modules.auth.models import CLOSED_STATUS, User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -86,7 +86,11 @@ def _authenticated_user(
         # Do this before the authentication SELECT starts the request transaction.
         session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
     user = session.get(User, user_id)
-    if user is None or (not allow_inactive and user.status != "active"):
+    if (
+        user is None
+        or user.status == CLOSED_STATUS
+        or (not allow_inactive and user.status != "active")
+    ):
         raise UnauthorizedError(
             code="INVALID_TOKEN",
             message="User account is unavailable.",

@@ -972,7 +972,13 @@ def retry_failed_payouts(
     current bank details.
     """
     # Same lock order as execution and transfer outcomes: user first, then the run.
-    user = session.scalar(select(User).where(User.id == owner_id).with_for_update())
+    # populate_existing: the request loaded this user before waiting for the lock.
+    user = session.scalar(
+        select(User)
+        .where(User.id == owner_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     execution = session.scalar(
         select(SplitExecution)
         .where(SplitExecution.id == execution_id, SplitExecution.user_id == owner_id)

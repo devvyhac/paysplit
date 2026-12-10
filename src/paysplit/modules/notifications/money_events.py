@@ -13,9 +13,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from paysplit.adapters.payment.port import MOCK_TRANSFER_ID_PREFIX
+from paysplit.common.logging import get_logger
 from paysplit.core.kyc_types import KycStatus
 from paysplit.core.money import Money
-from paysplit.modules.auth.models import User
+from paysplit.modules.audit import service as audit_service
+from paysplit.modules.auth.models import CLOSED_STATUS, User
 from paysplit.modules.notifications import email_templates
 from paysplit.modules.notifications.models import Notification
 from paysplit.worker import (
@@ -33,6 +35,8 @@ if TYPE_CHECKING:
         SplitExecution,
         SplitExecutionItem,
     )
+
+logger = get_logger(__name__)
 
 
 def _enqueue_email(
@@ -128,6 +132,16 @@ def salary_received(session: Session, *, payment: SalaryPayment) -> None:
         currency=payment.currency,
         transaction_id=f"salary-{payment.id}",
     )
+    if user.status == CLOSED_STATUS:
+        funds_held_after_closure(
+            session,
+            user=user,
+            amount=Money(payment.amount_kobo, payment.currency),
+            event_key=f"salary:{payment.id}",
+            target_type="salary_payment",
+            target_id=str(payment.id),
+        )
+        return
     _enqueue_email(
         session,
         user=user,
@@ -137,6 +151,56 @@ def salary_received(session: Session, *, payment: SalaryPayment) -> None:
             first_name=user.first_name,
             amount=Money(payment.amount_kobo, payment.currency),
             paid_at=payment.paid_at,
+        ),
+    )
+
+
+def account_closed(session: Session, *, user: User, closed_at: datetime) -> None:
+    """The security notice for a closure."""
+    _enqueue_email(
+        session,
+        user=user,
+        template="account_closed",
+        idempotency_key=f"account_closed:{user.id}:{closed_at.isoformat()}",
+        content=email_templates.render_account_closed(
+            first_name=user.first_name, closed_at=closed_at
+        ),
+    )
+
+
+def funds_held_after_closure(
+    session: Session,
+    *,
+    user: User,
+    amount: Money,
+    event_key: str,
+    target_type: str,
+    target_id: str,
+) -> None:
+    """Money reached the salary balance of a closed account: tell its owner and operators."""
+    logger.error(
+        "Funds received for closed account %s: %s kobo held (%s %s), return them manually",
+        user.id,
+        amount.amount_kobo,
+        target_type,
+        target_id,
+    )
+    audit_service.record(
+        session,
+        action="account.funds_received_after_closure",
+        actor_user_id=user.id,
+        actor_role="system",
+        target_type=target_type,
+        target_id=target_id,
+        metadata={"amount_kobo": amount.amount_kobo, "currency": amount.currency},
+    )
+    _enqueue_email(
+        session,
+        user=user,
+        template="closed_account_funds",
+        idempotency_key=f"closed_account_funds:{event_key}",
+        content=email_templates.render_closed_account_funds(
+            first_name=user.first_name, amount=amount
         ),
     )
 
@@ -278,6 +342,17 @@ def payout_failed(
         currency=transfer.currency,
         transaction_id=f"transfer-{transfer.id}",
     )
+    if user.status == CLOSED_STATUS:
+        # Only a reversal after success can get here: closure waits for pending payouts.
+        funds_held_after_closure(
+            session,
+            user=user,
+            amount=Money(transfer.amount_kobo, transfer.currency),
+            event_key=f"transfer:{transfer.id}",
+            target_type="beneficiary_transfer",
+            target_id=str(transfer.id),
+        )
+        return
     _enqueue_email(
         session,
         user=user,

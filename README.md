@@ -377,6 +377,22 @@ Confirm with `POST /splits/run-now`, an `Idempotency-Key` and
   balance run that can pay no rule is refused with `NO_ALLOCATIONS` and nothing is recorded.
 - Only a confirmed run does this. Automatic splitting still acts on incoming salary only.
 
+## Closing an account
+
+`POST /me/close-account` takes `current_password` and `confirm: true`. It is refused
+(`409 ACCOUNT_CLOSURE_BLOCKED`, `details.blockers`) while the salary account or a wallet holds
+money, or a payout is pending. There is no withdrawal route, so money leaves through split rules.
+Administrator accounts cannot be closed this way.
+
+Closing sets the user to `disabled`: every session ends, sign-in and password reset stop working,
+active split rules are paused and the email address stays taken. Nothing is deleted. There is no
+route to reopen an account.
+
+The salary account stays open at the provider. Money that reaches it afterwards (or a payout
+reversed afterwards) is credited to the owner's salary balance and held: it is never split or
+paid out, the owner is emailed, and `account.funds_received_after_closure` is written to
+`audit_logs` and logged as an error. An operator has to return it.
+
 ## Admin accounts
 
 The admin role is granted only from the command line, never through the API:
@@ -403,7 +419,7 @@ Errors use one envelope: `{"error": {"code", "message", "details", "request_id"}
 | Group | Routes |
 | --- | --- |
 | Auth | `POST /auth/register`, `/auth/verify-email`, `/auth/verify-email-otp`, `/auth/resend-verification`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/change-password`, `GET /auth/me` |
-| Profile | `GET`, `PATCH /me`, `PUT /me/profile`, `/me/expected-salary-day`, `GET /me/export` |
+| Profile | `GET`, `PATCH /me`, `PUT /me/profile`, `/me/expected-salary-day`, `GET /me/export`, `POST /me/close-account` |
 | KYC | `POST /kyc/start`, `/kyc/submit-code`, `/kyc/liveness`, `GET /kyc/status` |
 | Salary account | `POST`, `GET /salary-account`, `GET /salary-account/balance` |
 | Dashboard | `GET /dashboard` |
@@ -532,7 +548,7 @@ ports in `adapters/`, so the simulator and the real providers are interchangeabl
   deduplicated.
 - Money moves only through the ledger, in integer kobo, and every ledger posting has an
   idempotency key. `run-now` and `move-to-salary` also require one from the client.
-- Login, registration, resend, password and data export routes are rate limited. KYC `start`,
+- Login, registration, resend, password, account closure and data export routes are rate limited. KYC `start`,
   `submit-code` and `liveness` share one allowance per user (`RATE_LIMIT_KYC_MAX`, default 10 an
   hour). The limiter is in-memory and per instance.
 - Password-reset and verification emails are stripped from the job queue once sent or given up on.

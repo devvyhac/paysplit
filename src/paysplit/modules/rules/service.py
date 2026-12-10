@@ -12,11 +12,11 @@ from sqlalchemy import Select, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from paysplit.common.errors import ConflictError, NotFoundError
+from paysplit.common.errors import ConflictError, NotFoundError, UnauthorizedError
 from paysplit.common.pagination import ExistingRuleSummary
 from paysplit.core.kyc_types import RestrictedActionKind
 from paysplit.modules.audit import service as audit_service
-from paysplit.modules.auth.models import User
+from paysplit.modules.auth.models import CLOSED_STATUS, User
 from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.kyc.service import assert_kyc_approved
 from paysplit.modules.rules.models import BENEFICIARY_UNIQUE, WALLET_UNIQUE, SplitRule
@@ -39,7 +39,10 @@ def lock_owner(session: Session, user_id: uuid.UUID) -> None:
 
     Take it before locking any rule or destination: split runs lock the user first too.
     """
-    session.execute(select(User.id).where(User.id == user_id).with_for_update())
+    status = session.scalar(select(User.status).where(User.id == user_id).with_for_update())
+    # The account may have closed while this request waited for the lock.
+    if status == CLOSED_STATUS:
+        raise UnauthorizedError(code="INVALID_TOKEN", message="User account is unavailable.")
 
 
 def active_percentage_total(
