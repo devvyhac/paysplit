@@ -380,7 +380,12 @@ def move_wallet_to_salary(
             amount=Money(amount_kobo, wallet.currency),
             transfer_reference=f"wallet_salary:{user.id}:{key}",
         ),
-        metadata={"user_id": str(user.id), "wallet_id": str(wallet.id), "kind": "internal"},
+        metadata={
+            "user_id": str(user.id),
+            "wallet_id": str(wallet.id),
+            "wallet_name": wallet.name,
+            "kind": "internal",
+        },
     )
     request = WalletSalaryRequest(
         user_id=user.id,

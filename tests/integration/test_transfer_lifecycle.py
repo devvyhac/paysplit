@@ -361,7 +361,8 @@ def test_retry_resends_only_failed_payouts(split_api, pg_session_factory):  # no
     assert wallet["balance_kobo"] == 25_000  # the wallet share was not paid twice
     history = client.get("/api/v1/transactions?type=beneficiary_transfer", headers=headers).json()
     assert [(t["status"], t["reference"]) for t in history["items"]] == [
-        ("success", f"{first.reference}_2")
+        ("success", f"{first.reference}_2"),
+        ("failed", first.reference),
     ]
 
 

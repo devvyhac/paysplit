@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -108,15 +108,27 @@ def statement(
 
 
 @router.get("/{transaction_id}", response_model=TransactionDetail)
-def get_transaction(transaction_id: str, user: Verified, session: Database) -> dict[str, Any]:
+def get_transaction(
+    transaction_id: str, request: Request, user: Verified, session: Database
+) -> dict[str, Any]:
     """Return one transaction's full detail."""
-    return service.get_transaction(session, user_id=user.id, transaction_id=transaction_id)
+    return service.get_transaction(
+        session,
+        user_id=user.id,
+        transaction_id=transaction_id,
+        pii_encryption_key=request.app.state.settings.PII_ENCRYPTION_KEY,
+    )
 
 
 @router.get("/{transaction_id}/receipt")
-def receipt(transaction_id: str, user: Verified, session: Database) -> Response:
+def receipt(transaction_id: str, request: Request, user: Verified, session: Database) -> Response:
     """Download a PDF receipt for a successful transaction."""
-    body, filename = service.receipt_pdf(session, user_id=user.id, transaction_id=transaction_id)
+    body, filename = service.receipt_pdf(
+        session,
+        user_id=user.id,
+        transaction_id=transaction_id,
+        pii_encryption_key=request.app.state.settings.PII_ENCRYPTION_KEY,
+    )
     return Response(
         content=body,
         media_type="application/pdf",

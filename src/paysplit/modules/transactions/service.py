@@ -1,25 +1,23 @@
 """Unified transaction history, details, receipts and statements (FR-22, FR-23).
 
 Transactions are a read model over the authoritative records: confirmed salary payments,
-split execution items (wallet allocations and beneficiary transfers), beneficiary transfers,
-and wallet-to-salary movements. Skipped rules move no money and are not transactions.
+wallet allocations from split runs, every attempt at a beneficiary transfer, and wallet-to-salary
+movements. Skipped rules move no money and are not transactions.
 """
 
 from __future__ import annotations
 
 import csv
 import io
-from collections.abc import Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, literal, null, select, union_all
+from sqlalchemy import String, case, cast, func, literal, null, select, union_all
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from paysplit.common.errors import BadRequestError, ConflictError, NotFoundError
-from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.ledger.models import LedgerTransaction
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.splits.models import (
@@ -30,6 +28,7 @@ from paysplit.modules.splits.models import (
     TransferAttempt,
     WalletSalaryRequest,
 )
+from paysplit.modules.splits.transfers import sent_account
 from paysplit.modules.transactions.pdf import render_text_pdf
 from paysplit.modules.wallets.models import Wallet
 
@@ -71,33 +70,34 @@ def _union(user_id: UUID) -> Any:
         SalaryPayment.paid_at.label("occurred_at"),
         _null_uuid().label("wallet_id"),
         _null_uuid().label("beneficiary_id"),
-        literal("").label("search_name"),
+        literal("").label("name"),
+        _null_uuid().label("item_id"),
     ).where(SalaryPayment.user_id == user_id, SalaryPayment.status == "credited")
 
+    # Names come from the snapshot stored with the run, so a later rename leaves history alone.
     item_base = (
         select(
-            SplitExecutionItem.id.label("rid"),
+            SplitExecutionItem.id.label("item_id"),
             SplitExecutionItem.allocated_kobo.label("amount_kobo"),
+            SplitExecutionItem.destination_snapshot["name"].as_string().label("name"),
         )
         .join(SplitExecution, SplitExecution.id == SplitExecutionItem.execution_id)
         .where(SplitExecution.user_id == user_id, SplitExecutionItem.status != "skipped")
     )
-    allocation = (
-        item_base.add_columns(
-            literal("allocation").label("kind"),
-            literal("wallet_allocation").label("type"),
-            (literal("wallet_alloc:") + cast(SplitExecutionItem.id, String)).label("reference"),
-            SplitExecutionItem.status.label("status"),
-            SplitExecutionItem.created_at.label("occurred_at"),
-            SplitExecutionItem.destination_id.label("wallet_id"),
-            _null_uuid().label("beneficiary_id"),
-            func.coalesce(Wallet.name, "").label("search_name"),
-        )
-        .outerjoin(Wallet, Wallet.id == SplitExecutionItem.destination_id)
-        .where(SplitExecutionItem.destination_type == "wallet")
-    )
+    allocation = item_base.add_columns(
+        SplitExecutionItem.id.label("rid"),
+        literal("allocation").label("kind"),
+        literal("wallet_allocation").label("type"),
+        (literal("wallet_alloc:") + cast(SplitExecutionItem.id, String)).label("reference"),
+        SplitExecutionItem.status.label("status"),
+        SplitExecutionItem.created_at.label("occurred_at"),
+        SplitExecutionItem.destination_id.label("wallet_id"),
+        _null_uuid().label("beneficiary_id"),
+    ).where(SplitExecutionItem.destination_type == "wallet")
+    # One row per transfer attempt, so a failed payout stays listed after it is retried.
     transfer = (
         item_base.add_columns(
+            func.coalesce(BeneficiaryTransfer.id, SplitExecutionItem.id).label("rid"),
             literal("transfer").label("kind"),
             literal("beneficiary_transfer").label("type"),
             func.coalesce(
@@ -110,20 +110,10 @@ def _union(user_id: UUID) -> Any:
             ),
             _null_uuid().label("wallet_id"),
             SplitExecutionItem.destination_id.label("beneficiary_id"),
-            func.coalesce(Beneficiary.name, "").label("search_name"),
         )
-        # A retried payout has several attempts; the history shows the newest one.
         .outerjoin(
-            BeneficiaryTransfer,
-            BeneficiaryTransfer.id
-            == select(BeneficiaryTransfer.id)
-            .where(BeneficiaryTransfer.execution_item_id == SplitExecutionItem.id)
-            .order_by(BeneficiaryTransfer.reserved_at.desc())
-            .limit(1)
-            .correlate(SplitExecutionItem)
-            .scalar_subquery(),
+            BeneficiaryTransfer, BeneficiaryTransfer.execution_item_id == SplitExecutionItem.id
         )
-        .outerjoin(Beneficiary, Beneficiary.id == SplitExecutionItem.destination_id)
         .where(SplitExecutionItem.destination_type == "beneficiary")
     )
     move = (
@@ -137,7 +127,11 @@ def _union(user_id: UUID) -> Any:
             LedgerTransaction.created_at.label("occurred_at"),
             WalletSalaryRequest.wallet_id.label("wallet_id"),
             _null_uuid().label("beneficiary_id"),
-            func.coalesce(Wallet.name, "").label("search_name"),
+            # Moves made before the name was stored with the posting show the current one.
+            func.coalesce(
+                LedgerTransaction.metadata_json["wallet_name"].as_string(), Wallet.name
+            ).label("name"),
+            _null_uuid().label("item_id"),
         )
         .join(LedgerTransaction, LedgerTransaction.id == WalletSalaryRequest.ledger_transaction_id)
         .outerjoin(Wallet, Wallet.id == WalletSalaryRequest.wallet_id)
@@ -155,11 +149,19 @@ def _union(user_id: UUID) -> Any:
             s.c.occurred_at,
             s.c.wallet_id,
             s.c.beneficiary_id,
-            s.c.search_name,
+            func.coalesce(func.nullif(s.c.name, ""), "destination").label("name"),
+            s.c.item_id,
         )  # fmt: skip
         for s in (salary.subquery(), allocation.subquery(), transfer.subquery(), move.subquery())
     ]
-    return union_all(*parts).subquery("transactions")
+    rows = union_all(*parts).subquery("rows")
+    description = case(
+        (rows.c.kind == "salary", "Salary received"),
+        (rows.c.kind == "allocation", literal("Allocation to ") + rows.c.name),
+        (rows.c.kind == "transfer", literal("Transfer to ") + rows.c.name),
+        else_=literal("Moved from ") + rows.c.name + literal(" to salary account"),
+    )
+    return select(*rows.c, description.label("description")).subquery("transactions")
 
 
 def destination_totals(session: Session, *, user_id: UUID) -> dict[tuple[str, UUID], int]:
@@ -216,52 +218,28 @@ def _filtered(
         needle = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         query = query.where(
             union.c.reference.ilike(needle, escape="\\")
-            | union.c.search_name.ilike(needle, escape="\\")
+            | union.c.description.ilike(needle, escape="\\")
             | union.c.type.ilike(needle, escape="\\")
         )
     return union, query
 
 
-def _names(session: Session, rows: Sequence[Any]) -> dict[tuple[str, UUID], dict[str, Any]]:
-    """Display data from immutable snapshots, so history survives destination edits."""
-    item_ids = [r.rid for r in rows if r.kind in ("allocation", "transfer")]
-    out: dict[tuple[str, UUID], dict[str, Any]] = {}
-    if item_ids:
-        for item in session.scalars(
-            select(SplitExecutionItem).where(SplitExecutionItem.id.in_(item_ids))
-        ):
-            out[("item", item.id)] = item.destination_snapshot
-    wallet_ids = [r.rid for r in rows if r.kind == "walletmove"]
-    if wallet_ids:
-        for req, name in session.execute(
-            select(WalletSalaryRequest.id, Wallet.name)
-            .join(Wallet, Wallet.id == WalletSalaryRequest.wallet_id)
-            .where(WalletSalaryRequest.id.in_(wallet_ids))
-        ):
-            out[("walletmove", req)] = {"name": name}
-    return out
-
-
-def _describe(row: Any, name: str) -> tuple[str, str, str]:
-    """Return (description, source, destination) for a transaction row."""
+def _endpoints(row: Any) -> tuple[str, str]:
+    """Return (source, destination) for a transaction row."""
     if row.kind == "salary":
-        return "Salary received", "Employer payment", "Salary account"
-    if row.kind == "allocation":
-        return f"Allocation to {name}", "Salary account", name
-    if row.kind == "transfer":
-        return f"Transfer to {name}", "Salary account", name
-    return f"Moved from {name} to salary account", name, "Salary account"
+        return "Employer payment", "Salary account"
+    if row.kind == "walletmove":
+        return row.name, "Salary account"
+    return "Salary account", row.name
 
 
-def _summary(row: Any, names: dict[tuple[str, UUID], dict[str, Any]]) -> dict[str, Any]:
-    key = ("item" if row.kind in ("allocation", "transfer") else row.kind, row.rid)
-    name = str(names.get(key, {}).get("name") or "destination")
-    description, source, destination = _describe(row, name)
+def _summary(row: Any) -> dict[str, Any]:
+    source, destination = _endpoints(row)
     return {
         "id": f"{row.kind}-{row.rid}",
         "type": row.type,
         "reference": row.reference,
-        "description": description,
+        "description": row.description,
         "source": source,
         "destination": destination,
         "status": row.status,
@@ -303,12 +281,11 @@ def list_transactions(
     rows = session.execute(
         query.order_by(union.c.occurred_at.desc(), union.c.rid).limit(limit).offset(offset)
     ).all()
-    names = _names(session, rows)
     return {
         "total": total,
         "limit": limit,
         "offset": offset,
-        "items": [_summary(r, names) for r in rows],
+        "items": [_summary(r) for r in rows],
     }
 
 
@@ -316,8 +293,7 @@ def all_transactions(session: Session, *, user_id: UUID) -> list[dict[str, Any]]
     """Every transaction the caller owns, oldest first (data export)."""
     union = _union(user_id)
     rows = session.execute(select(union).order_by(union.c.occurred_at, union.c.rid)).all()
-    names = _names(session, rows)
-    return [_summary(r, names) for r in rows]
+    return [_summary(r) for r in rows]
 
 
 def _check_range(date_from: date | None, date_to: date | None) -> None:
@@ -337,14 +313,28 @@ def _parse_id(transaction_id: str) -> tuple[str, UUID]:
         ) from None
 
 
-def get_transaction(session: Session, *, user_id: UUID, transaction_id: str) -> dict[str, Any]:
-    """Full detail for one of the caller's transactions; other users' ids return 404."""
+def get_transaction(
+    session: Session,
+    *,
+    user_id: UUID,
+    transaction_id: str,
+    pii_encryption_key: str | None = None,
+) -> dict[str, Any]:
+    """Full detail for one of the caller's transactions; other users' ids return 404.
+
+    A transfer's id names one attempt. The run item's id, used by older links, opens the newest.
+    """
     kind, rid = _parse_id(transaction_id)
     union = _union(user_id)
-    row = session.execute(select(union).where(union.c.kind == kind, union.c.rid == rid)).first()
+    of_kind = select(union).where(union.c.kind == kind)
+    row = session.execute(of_kind.where(union.c.rid == rid)).first()
+    if row is None and kind == "transfer":
+        row = session.execute(
+            of_kind.where(union.c.item_id == rid).order_by(union.c.occurred_at.desc()).limit(1)
+        ).first()
     if row is None:
         raise NotFoundError(code="TRANSACTION_NOT_FOUND", message="Transaction not found.")
-    detail = _summary(row, _names(session, [row]))
+    detail = _summary(row)
     detail.update(
         provider_reference=None,
         execution_id=None,
@@ -356,16 +346,16 @@ def get_transaction(session: Session, *, user_id: UUID, transaction_id: str) -> 
     )
     item = None
     if kind in ("allocation", "transfer"):
-        item = session.get(SplitExecutionItem, rid)
+        item = session.get(SplitExecutionItem, row.item_id)
         assert item is not None
         detail["execution_id"] = item.execution_id
         detail["rule"] = {"id": item.rule_id, **item.rule_snapshot}
     if kind == "salary":
-        payment = session.get(SalaryPayment, rid)
+        payment = session.get(SalaryPayment, row.rid)
         assert payment is not None
         detail["provider_reference"] = payment.provider_reference
     if kind == "transfer":
-        _transfer_detail(session, detail, rid)
+        _transfer_detail(session, detail, row.rid, pii_encryption_key)
     if row.status in ("pending", "processing"):
         awaiting = item is not None and item.reason == AWAITING_APPROVAL_REASON
         detail["status_note"] = _AWAITING_APPROVAL_NOTE if awaiting else _UNCERTAIN_NOTE
@@ -373,26 +363,19 @@ def get_transaction(session: Session, *, user_id: UUID, transaction_id: str) -> 
     return detail
 
 
-def _transfer_detail(session: Session, detail: dict[str, Any], item_id: UUID) -> None:
-    transfer = session.scalar(
-        select(BeneficiaryTransfer)
-        .where(BeneficiaryTransfer.execution_item_id == item_id)
-        .order_by(BeneficiaryTransfer.reserved_at.desc())
-        .limit(1)
-    )
+def _transfer_detail(
+    session: Session,
+    detail: dict[str, Any],
+    transfer_id: UUID,
+    pii_encryption_key: str | None,
+) -> None:
+    transfer = session.get(BeneficiaryTransfer, transfer_id)
     if transfer is None:
         return
     detail["provider_reference"] = transfer.provider_transfer_id
     # No fee schedule is approved for v1, so fees_kobo stays 0 until transfer_fee postings exist.
-    beneficiary = session.scalar(
-        select(Beneficiary).where(Beneficiary.id == detail["beneficiary_id"])
-    )
-    if beneficiary is not None:
-        detail["destination_account"] = {
-            "bank_name": beneficiary.bank_name,
-            "account_name": beneficiary.account_name,
-            "account_last4": beneficiary.account_last4,
-        }
+    # Where this attempt was actually sent, not where the beneficiary points today.
+    detail["destination_account"] = sent_account(transfer, pii_encryption_key)
     if transfer.status in ("failed", "reversed"):
         attempt = session.scalar(
             select(TransferAttempt)
@@ -415,9 +398,20 @@ def _fmt_dt(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def receipt_pdf(session: Session, *, user_id: UUID, transaction_id: str) -> tuple[bytes, str]:
+def receipt_pdf(
+    session: Session,
+    *,
+    user_id: UUID,
+    transaction_id: str,
+    pii_encryption_key: str | None = None,
+) -> tuple[bytes, str]:
     """Render a receipt from the authoritative record; only successful transactions have one."""
-    detail = get_transaction(session, user_id=user_id, transaction_id=transaction_id)
+    detail = get_transaction(
+        session,
+        user_id=user_id,
+        transaction_id=transaction_id,
+        pii_encryption_key=pii_encryption_key,
+    )
     if detail["status"] != "success":
         raise ConflictError(
             code="RECEIPT_NOT_AVAILABLE",
@@ -465,8 +459,7 @@ def _statement_rows(
         raise BadRequestError(
             code="STATEMENT_PERIOD_TOO_LARGE", message="Select a shorter statement period."
         )
-    names = _names(session, rows)
-    return [_summary(r, names) for r in rows]
+    return [_summary(r) for r in rows]
 
 
 def statement_totals(rows: list[dict[str, Any]]) -> dict[str, int]:

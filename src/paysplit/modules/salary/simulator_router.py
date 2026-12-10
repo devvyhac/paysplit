@@ -312,7 +312,12 @@ def get_pay_in(
     if payment is not None:
         execution = split_service.execution_for_payment(session, payment.id)
         if execution is not None:
-            split = split_service.get_execution(session, execution_id=execution.id, owner_id=None)
+            split = split_service.get_execution(
+                session,
+                execution_id=execution.id,
+                owner_id=None,
+                pii_encryption_key=request.app.state.settings.PII_ENCRYPTION_KEY,
+            )
             for item in split["items"]:
                 if item["destination_type"] == "beneficiary" and item["destination_name"]:
                     item["destination_name"] = mask_name(item["destination_name"])

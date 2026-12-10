@@ -41,7 +41,7 @@ from paysplit.modules.splits.models import (
     SplitExecutionItem,
     SplitExecutionPayment,
 )
-from paysplit.modules.splits.transfers import reserve_beneficiary
+from paysplit.modules.splits.transfers import reserve_beneficiary, sent_account
 from paysplit.modules.wallets.models import Wallet
 
 
@@ -335,9 +335,13 @@ def _describe_destination(
         }
     return {
         "destination_name": destination.name,
-        "destination_detail": f"{destination.bank_name} ••••{destination.account_last4}",
+        "destination_detail": _bank_detail(destination.bank_name, destination.account_last4),
         "destination_balance_kobo": None,
     }
+
+
+def _bank_detail(bank_name: str, account_last4: str) -> str:
+    return f"{bank_name} ••••{account_last4}"
 
 
 def _serialize(
@@ -767,6 +771,18 @@ def execute_balance_split(
     )
 
 
+def _destination_snapshot(destination_type: str, destination: Any) -> dict[str, Any]:
+    """What history shows for an item however the destination is edited later."""
+    snapshot = {
+        "name": getattr(destination, "name", ""),
+        "destination_type": destination_type,
+    }
+    if destination_type == "beneficiary" and destination is not None:
+        snapshot["bank_name"] = destination.bank_name
+        snapshot["account_last4"] = destination.account_last4
+    return snapshot
+
+
 def _record_execution(
     session: Session,
     *,
@@ -857,10 +873,7 @@ def _record_execution(
                 "value": rule.value,
                 "priority": rule.priority,
             },
-            destination_snapshot={
-                "name": getattr(destination, "name", ""),
-                "destination_type": rule.destination_type,
-            },
+            destination_snapshot=_destination_snapshot(rule.destination_type, destination),
         )
         session.add(item)
         session.flush()
@@ -1033,7 +1046,9 @@ def _source(execution: SplitExecution) -> str:
     return "salary" if execution.salary_payment_id else "balance"
 
 
-def execution_response(session: Session, execution: SplitExecution) -> dict[str, Any]:
+def execution_response(
+    session: Session, execution: SplitExecution, *, pii_encryption_key: str | None = None
+) -> dict[str, Any]:
     items = list(
         session.scalars(
             select(SplitExecutionItem)
@@ -1041,6 +1056,15 @@ def execution_response(session: Session, execution: SplitExecution) -> dict[str,
             .order_by(SplitExecutionItem.ordinal)
         )
     )
+    # Oldest first, so each item keeps its newest attempt.
+    latest = {
+        transfer.execution_item_id: transfer
+        for transfer in session.scalars(
+            select(BeneficiaryTransfer)
+            .where(BeneficiaryTransfer.execution_item_id.in_([i.id for i in items]))
+            .order_by(BeneficiaryTransfer.reserved_at)
+        )
+    }
     out: list[dict[str, Any]] = []
     for i in items:
         destination = session.get(
@@ -1048,8 +1072,25 @@ def execution_response(session: Session, execution: SplitExecution) -> dict[str,
         )
         info = _describe_destination(session, i.destination_type, destination)
         rule = session.get(SplitRule, i.rule_id)
-        if info["destination_name"] is None:
-            info["destination_name"] = (i.destination_snapshot or {}).get("name")
+        # Names and account numbers are the run's own, not what the destination says today.
+        snapshot = i.destination_snapshot or {}
+        info["destination_name"] = snapshot.get("name") or info["destination_name"]
+        transfer = latest.get(i.id)
+        if i.destination_type == "beneficiary":
+            account_sent = (
+                (sent_account(transfer, pii_encryption_key) or {}) if transfer else snapshot
+            )
+            info["destination_detail"] = (
+                _bank_detail(account_sent["bank_name"], account_sent["account_last4"])
+                if "bank_name" in account_sent
+                else None
+            )
+        if i.status == "skipped":
+            transaction_id = None
+        elif i.destination_type == "wallet":
+            transaction_id = f"allocation-{i.id}"
+        else:
+            transaction_id = f"transfer-{transfer.id if transfer else i.id}"
         out.append(
             {
                 "ordinal": i.ordinal,
@@ -1068,6 +1109,8 @@ def execution_response(session: Session, execution: SplitExecution) -> dict[str,
                 and i.status in ("failed", "reversed")
                 and rule is not None
                 and rule.status != "deleted",
+                "transaction_id": transaction_id,
+                "receipt_available": i.status == "success",
                 **info,
                 # Executed wallet allocations are already in the live balance.
                 "destination_balance_after_kobo": info["destination_balance_kobo"],
@@ -1106,13 +1149,32 @@ def list_executions(
     total = session.scalar(
         select(func.count()).select_from(SplitExecution).where(SplitExecution.user_id == owner_id)
     )
-    rows = session.scalars(
-        select(SplitExecution)
-        .where(SplitExecution.user_id == owner_id)
-        .order_by(SplitExecution.created_at.desc(), SplitExecution.id)
-        .limit(limit)
-        .offset(offset)
+    rows = list(
+        session.scalars(
+            select(SplitExecution)
+            .where(SplitExecution.user_id == owner_id)
+            .order_by(SplitExecution.created_at.desc(), SplitExecution.id)
+            .limit(limit)
+            .offset(offset)
+        )
     )
+    totals = {
+        (execution_id, destination_type, status): int(amount)
+        for execution_id, destination_type, status, amount in session.execute(
+            select(
+                SplitExecutionItem.execution_id,
+                SplitExecutionItem.destination_type,
+                SplitExecutionItem.status,
+                func.sum(SplitExecutionItem.allocated_kobo),
+            )
+            .where(SplitExecutionItem.execution_id.in_([e.id for e in rows]))
+            .group_by(
+                SplitExecutionItem.execution_id,
+                SplitExecutionItem.destination_type,
+                SplitExecutionItem.status,
+            )
+        )
+    }
     return {
         "total": total or 0,
         "limit": limit,
@@ -1128,6 +1190,9 @@ def list_executions(
                 "base_amount_kobo": e.base_amount_kobo,
                 "available_amount_kobo": e.available_amount_kobo,
                 "remaining_kobo": e.remaining_kobo,
+                "wallet_allocated_kobo": totals.get((e.id, "wallet", "success"), 0),
+                "beneficiary_paid_kobo": totals.get((e.id, "beneficiary", "success"), 0),
+                "beneficiary_pending_kobo": totals.get((e.id, "beneficiary", "pending"), 0),
                 "started_at": e.started_at,
                 "completed_at": e.completed_at,
             }
@@ -1136,7 +1201,13 @@ def list_executions(
     }
 
 
-def get_execution(session: Session, *, execution_id: UUID, owner_id: UUID | None) -> dict[str, Any]:
+def get_execution(
+    session: Session,
+    *,
+    execution_id: UUID,
+    owner_id: UUID | None,
+    pii_encryption_key: str | None = None,
+) -> dict[str, Any]:
     """Return one execution with items. owner_id=None is for admin callers only."""
     query = select(SplitExecution).where(SplitExecution.id == execution_id)
     if owner_id is not None:
@@ -1144,7 +1215,7 @@ def get_execution(session: Session, *, execution_id: UUID, owner_id: UUID | None
     execution = session.scalar(query)
     if execution is None:
         raise NotFoundError(code="SPLIT_EXECUTION_NOT_FOUND", message="Split run not found.")
-    result = execution_response(session, execution)
+    result = execution_response(session, execution, pii_encryption_key=pii_encryption_key)
     result["execution"].update(
         id=execution.id,
         started_at=execution.started_at,

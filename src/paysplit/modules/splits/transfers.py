@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from paysplit.common.config import get_settings
 from paysplit.common.errors import ConflictError
 from paysplit.common.logging import get_logger
-from paysplit.common.security import encrypt_pii
+from paysplit.common.security import decrypt_pii, encrypt_pii
 from paysplit.core.ledger_rules import (
     plan_transfer_reserve,
     plan_transfer_reversal,
@@ -36,6 +36,26 @@ from paysplit.modules.splits.models import (
 from paysplit.worker import JOB_TYPE_DISPATCH_TRANSFER, JOB_TYPE_VERIFY_TRANSFER, enqueue_job
 
 logger = get_logger(__name__)
+
+
+def sent_account(
+    transfer: BeneficiaryTransfer, encryption_key: str | None = None
+) -> dict[str, str] | None:
+    """The bank details this attempt was sent to, with only the account's last four digits.
+
+    None when the stored snapshot cannot be read with this key, so history still loads.
+    """
+    try:
+        routing = json.loads(
+            decrypt_pii(
+                transfer.routing_snapshot_encrypted,
+                encryption_key or get_settings().PII_ENCRYPTION_KEY,
+            )
+        )
+    except ValueError:
+        logger.error("Cannot read the routing snapshot of transfer %s", transfer.id)
+        return None
+    return {key: routing[key] for key in ("bank_name", "account_name", "account_last4")}
 
 
 def reserve_beneficiary(

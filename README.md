@@ -338,6 +338,10 @@ Paystack allows one webhook URL, so point it at `/api/v1/webhooks/payments`. Tha
 verified-funds requirement, same deduplication. A transfer reference PaySplit does not know is
 acknowledged and ignored.
 
+`GET /transactions` lists every bank transfer attempt, so a failed payout stays visible after a
+retry. Names and account numbers are the ones used at the time, and `q` matches descriptions and
+references.
+
 `GET /me/export` returns the caller's profile, salary account, wallets and beneficiaries, split
 rules and transactions as one JSON download. Account numbers are masked; passwords, tokens and
 encrypted values are never included. It needs a verified email, is rate limited, and each export

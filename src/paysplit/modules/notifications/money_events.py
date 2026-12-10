@@ -243,7 +243,7 @@ def payout_succeeded(
         event_key=f"payout_succeeded:{transfer.id}",
         amount_kobo=transfer.amount_kobo,
         currency=transfer.currency,
-        transaction_id=f"transfer-{item.id}",
+        transaction_id=f"transfer-{transfer.id}",
     )
     _enqueue_email(
         session,
@@ -276,7 +276,7 @@ def payout_failed(
         event_key=f"payout_failed:{transfer.id}",
         amount_kobo=transfer.amount_kobo,
         currency=transfer.currency,
-        transaction_id=f"transfer-{item.id}",
+        transaction_id=f"transfer-{transfer.id}",
     )
     _enqueue_email(
         session,

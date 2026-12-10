@@ -53,6 +53,9 @@ class SplitItemResponse(BaseModel):
     destination_detail: str | None = None
     destination_balance_kobo: int | None = None
     destination_balance_after_kobo: int | None = None
+    # Executed runs only: the item's entry in /transactions; none for a skipped rule.
+    transaction_id: str | None = None
+    receipt_available: bool = False
 
 
 class SplitResponse(BaseModel):
@@ -84,6 +87,10 @@ class ExecutionSummary(BaseModel):
     base_amount_kobo: int
     available_amount_kobo: int
     remaining_kobo: int
+    wallet_allocated_kobo: int
+    # Confirmed payouts, and payouts still in flight; failed and reversed ones count in neither.
+    beneficiary_paid_kobo: int
+    beneficiary_pending_kobo: int
     started_at: datetime
     completed_at: datetime | None
 
@@ -107,9 +114,16 @@ def list_history(
 
 
 @router.get("/{execution_id}", response_model=SplitResponse)
-def get_history_item(execution_id: UUID, user: VerifiedUser, session: Database) -> dict[str, Any]:
+def get_history_item(
+    execution_id: UUID, request: Request, user: VerifiedUser, session: Database
+) -> dict[str, Any]:
     """Return one of the caller's split runs with per-rule outcomes."""
-    return service.get_execution(session, execution_id=execution_id, owner_id=user.id)
+    return service.get_execution(
+        session,
+        execution_id=execution_id,
+        owner_id=user.id,
+        pii_encryption_key=request.app.state.settings.PII_ENCRYPTION_KEY,
+    )
 
 
 @router.post("/{execution_id}/retry-failed", response_model=SplitResponse)
@@ -123,7 +137,9 @@ def retry_failed(
         owner_id=user.id,
         pii_encryption_key=request.app.state.settings.PII_ENCRYPTION_KEY,
     )
-    result = service.execution_response(session, execution)
+    result = service.execution_response(
+        session, execution, pii_encryption_key=request.app.state.settings.PII_ENCRYPTION_KEY
+    )
     session.commit()
     return result
 
@@ -174,6 +190,6 @@ def run_now(
             message="Send either salary_payment_id or the plan_token from a balance preview.",
         )
     assert execution is not None
-    result = service.execution_response(session, execution)
+    result = service.execution_response(session, execution, pii_encryption_key=pii_key)
     session.commit()
     return result
