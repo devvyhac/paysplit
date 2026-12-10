@@ -1,0 +1,15 @@
+# Fake test and CI values, checked 2026-12-10.
+7a004963e7398902019e1605b67f376ad4fa7d8f:.github/workflows/ci.yml:generic-api-key:34
+38833375143904281558d8e8be9e2634f06b9eb8:tests/unit/test_config.py:generic-api-key:107
+3b66752516fb0ffdef87e31f4e0bf9e25766965f:tests/unit/test_config.py:generic-api-key:92
+e6e3c6811e1f7d30e4656976cde53507304cddc7:tests/unit/test_config.py:generic-api-key:50
+ba945c0811fa37910b174f1fbbdbc85d48db004a:.github/workflows/ci.yml:generic-api-key:33
+ba945c0811fa37910b174f1fbbdbc85d48db004a:tests/unit/test_config.py:generic-api-key:14
+ba945c0811fa37910b174f1fbbdbc85d48db004a:tests/conftest.py:generic-api-key:40
+ba945c0811fa37910b174f1fbbdbc85d48db004a:tests/unit/test_config.py:generic-api-key:23
+ba945c0811fa37910b174f1fbbdbc85d48db004a:tests/unit/test_config.py:generic-api-key:44
+667dae888c42a5b7549995dbc0b28a373625b4a1:.github/workflows/ci.yml:generic-api-key:32
+ba945c0811fa37910b174f1fbbdbc85d48db004a:tests/unit/test_config.py:generic-api-key:54
+667dae888c42a5b7549995dbc0b28a373625b4a1:tests/conftest.py:generic-api-key:32
+667dae888c42a5b7549995dbc0b28a373625b4a1:tests/unit/test_security.py:generic-api-key:35
+667dae888c42a5b7549995dbc0b28a373625b4a1:tests/unit/test_security.py:generic-api-key:48

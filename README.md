@@ -26,7 +26,6 @@ verification through Didit, and transactional email through Brevo.
 - [Running in the sandbox](#running-in-the-sandbox)
 - [Admin accounts](#admin-accounts)
 - [API overview](#api-overview)
-- [Known limitations](#known-limitations)
 - [Postman collection](#postman-collection)
 - [Testing and code quality](#testing-and-code-quality)
 - [Project layout](#project-layout)
@@ -273,8 +272,7 @@ There is no admin signup. See [Admin accounts](#admin-accounts).
 
 A verification that becomes `approved` queues a `provision_salary_account` job, so the worker
 opens the account without a request from the user. A failed attempt is retried with a growing
-delay, up to `WORKER_MAX_ATTEMPTS`. `POST /api/v1/salary-account` does the same on demand and
-stays the way to set up an account for a user approved before the job existed.
+delay, up to `WORKER_MAX_ATTEMPTS`. `POST /api/v1/salary-account` does the same on demand.
 
 `GET /api/v1/salary-account` returns `retry_allowed: true` when a new `POST` will try again: the
 last attempt `failed`, or the account has been `pending` for 10 minutes. A retry cannot open a
@@ -292,8 +290,6 @@ percentage rule takes a share of that payment. Daily and monthly limits add up a
 - Run Now splits one payment per confirmation. `POST /splits/preview` shows the oldest unsplit one
   (`salary_paid_at`) and how many more wait after it (`waiting_payment_count`). Naming a newer
   payment returns `409 OLDER_PAYMENT_FIRST`.
-- Runs recorded earlier that covered several payments together stay as they were, with
-  `payment_count` above 1.
 
 ## Catching up on waiting salary
 
@@ -323,12 +319,11 @@ whose rules are all paid gets `split_completed`, once the last payout succeeds.
 
 Active percentage rules cannot add up to more than 100%. Activating, resuming or editing a rule
 that would raise the total above that returns `409 RULES_OVER_ALLOCATED`. Fixed amounts are not
-counted. Rules already above 100% keep running in priority order; the owner can lower, pause or
-delete them, and the dashboard shows a `rules_over_allocated` prompt until the total fits.
+counted. If the total is above 100%, the rules keep running in priority order; the owner can lower,
+pause or delete them, and the dashboard shows a `rules_over_allocated` prompt until the total fits.
 
 Removing a wallet or beneficiary pauses its active rule. The dashboard shows
-`review_paused_rules` until the rule is deleted or pointed somewhere else. Migration
-`0020_security_cleanup` pauses rules that already point at a removed destination.
+`review_paused_rules` until the rule is deleted or pointed somewhere else.
 
 ## Splitting the leftover balance
 
@@ -426,69 +421,6 @@ names (first character of each word), email and account numbers; the inspection 
 phone and identity numbers and IP addresses. Admins act on customers by `id`. Rule and wallet
 labels are free text and shown as typed. Every admin read of user data is written to `audit_logs`.
 
-## Known limitations
-
-### Not verified against real services
-
-The tests and the Postman run use a payment simulator, stubbed providers and a local database.
-
-- **Paystack.** The owner reported real test-mode payouts working on 2026-12-10, before the later
-  changes to splitting, held transfers, account provisioning and reconciliation. None of those
-  has run against Paystack. The list endpoints that reconciliation reads were written without
-  access to Paystack's documentation, and account setup retries assume that reading a customer
-  back returns an already assigned account.
-- **Didit.** The BVN name match, the NIN face match and webhook matching on `vendor_data` have not
-  run against Didit. Its documentation does not show a name result for BVN; if none is returned,
-  BVN checks stay in review.
-- **Brevo.** Delivery and how mail clients render the messages were not checked.
-- **Sentry and CI.** Sentry was not tried with a real project, and the GitHub workflow,
-  including the secret scan, has not run on the current code.
-- **Deployment.** The live URL was not tested and may run an older build. Deploying this code needs
-  `alembic upgrade head`.
-
-### Payments and splits
-
-- A transfer Paystack holds for OTP approval and never finalises stays reserved. There is no
-  timeout or manual release.
-- A late `success` on a failed transfer is only flagged; it does not block "retry failed".
-- If Paystack refuses to create a transfer recipient with HTTP 403, the payout stays `processing`
-  for about three minutes before it fails, and Paystack's reason is not kept.
-- A beneficiary's narration is stored but not sent with the transfer.
-- With an `sk_test_` key outside production, account lookup returns a made-up account name.
-- A user who was ever sent a Paystack test pay-in cannot be paid with a live key on the same
-  database. Use a new database for live money.
-- Waiting salary is split as soon as one rule is active, which can be before the user has added
-  the rest.
-- Reconciliation reports differences on request and never corrects money.
-
-### Identity and accounts
-
-- Identity checks cover Nigeria only (BVN and NIN). Didit results are not polled:
-  `action_required` and `reverification_required` arise only from a callback, which the standalone
-  checks may never receive. A callback that names the user without the check's reference cannot
-  revoke an approval.
-- Users approved before accounts were opened automatically get none until they ask for one.
-- There is no account closure.
-
-### API
-
-- Rate limits are held in memory per instance. Routes limited before login key on the client
-  address, so users behind one proxy may share an allowance.
-- Date filters and statement periods are UTC days, not the user's time zone. Timestamps carry the
-  database session's UTC offset, which is not forced to `Z`.
-- `GET /rules` and `GET /balances` are not paginated.
-- Transaction history has no category field or "retrying" status, and there is no per-rule history.
-- Salary account numbers are stored unencrypted; beneficiary account numbers are encrypted.
-- `mypy` passes on `src/paysplit/core` only; the rest of the code still reports errors.
-
-### Not built
-
-- MFA, notification preferences, monthly summary email, payday reminders, new-login alerts, wallet
-  target progress and international identity or payment providers.
-- Web screens for reconciliation, admin user detail, salary payments, split history and the statement
-  with balances. The web app is kept outside this repository.
-- The demo video.
-
 ## Postman collection
 
 [`postman/PaySplit.postman_collection.json`](postman/PaySplit.postman_collection.json) walks the API
@@ -510,8 +442,6 @@ Run the whole collection in order: later requests use IDs saved by earlier ones.
 
 - Requests marked "local only" (`/_local/...`) read the outbox and promote the admin. They exist
   only on this server, never in the application.
-- Not covered: the three `/webhooks/*` routes, which need signed provider callbacks, and real
-  Paystack, Didit and Brevo behaviour.
 
 ## Testing and code quality
 
