@@ -1,8 +1,8 @@
-"""Periodic reconciliation: ledger balances, abandoned jobs and stuck payouts.
+"""Periodic reconciliation: ledger balances, abandoned jobs, stuck payouts and waiting salary.
 
-Nothing here corrects a balance or calls a provider. Work is only reported or put back on the
-outbox, where the transfer job's own rules apply (a `processing` payout is verified by
-reference, never submitted again).
+Nothing here corrects a balance, moves money or calls a provider. Work is only reported or put on
+the outbox, where the job's own rules apply (a `processing` payout is verified by reference,
+never submitted again; a split job splits each salary payment once).
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from paysplit.modules.audit import service as audit_service
 from paysplit.modules.audit.models import AuditLog
 from paysplit.modules.ledger.models import LedgerAccount, LedgerEntry
 
-# Registers every table these models point at, so the standalone worker can flush them.
-from paysplit.modules.splits import service as _split_service  # noqa: F401
+# Also registers every table these models point at, so the standalone worker can flush them.
+from paysplit.modules.splits import service as split_service
 from paysplit.modules.splits.models import BeneficiaryTransfer
 from paysplit.worker import (
     DEFAULT_JOB_LEASE_SECONDS,
@@ -29,6 +29,7 @@ from paysplit.worker import (
     DELIVERY_STATE_KEY,
     EMAIL_JOB_TYPES,
     JOB_TYPE_DISPATCH_TRANSFER,
+    JOB_TYPE_EXECUTE_SPLIT,
     JOB_TYPE_VERIFY_TRANSFER,
     REGISTERED_JOB_TYPES,
     Job,
@@ -39,6 +40,7 @@ logger = get_logger(__name__)
 
 _MISMATCH_ACTION = "reconciliation.balance_mismatch"
 _REQUEUE_KEY_PREFIX = "reconcile:"
+_SWEEP_KEY_PREFIX = "sweep:"
 _MAX_REQUEUE_DELAY = timedelta(days=1)
 
 
@@ -56,6 +58,7 @@ class ReconciliationReport:
     reclaimed_job_ids: list[uuid.UUID] = field(default_factory=list)
     dead_lettered_job_ids: list[uuid.UUID] = field(default_factory=list)
     requeued_transfer_ids: list[uuid.UUID] = field(default_factory=list)
+    queued_payment_ids: list[uuid.UUID] = field(default_factory=list)
 
 
 def check_balances(session: Session, report: ReconciliationReport) -> None:
@@ -203,6 +206,48 @@ def requeue_transfers(session: Session, report: ReconciliationReport, *, lease: 
         )
 
 
+def sweep_unsplit_salary(
+    session: Session, report: ReconciliationReport, *, lease: timedelta
+) -> None:
+    """Queue a split for salary that was left waiting and whose owner can now be split.
+
+    One job per user is enough: it splits every waiting payment, oldest first.
+    """
+    now = datetime.now(UTC)
+    for payment in split_service.payments_ready_to_split(session):
+        jobs = session.execute(
+            select(Job.status, Job.updated_at, Job.idempotency_key).where(
+                Job.job_type == JOB_TYPE_EXECUTE_SPLIT,
+                Job.payload["user_id"].as_string() == str(payment.user_id),
+            )
+        ).all()
+        if any(job.status in ("pending", "processing") for job in jobs):
+            continue
+        prefix = f"{_SWEEP_KEY_PREFIX}{payment.id}:"
+        earlier = [job for job in jobs if (job.idempotency_key or "").startswith(prefix)]
+        if earlier:
+            # A payment that stays unsplit after a sweep is tried less and less often.
+            delay = min(_MAX_REQUEUE_DELAY, lease * 2 ** min(len(earlier) - 1, 20))
+            if any(job.updated_at > now - delay for job in earlier):
+                continue
+        enqueue_job(
+            session,
+            job_type=JOB_TYPE_EXECUTE_SPLIT,
+            payload={"salary_payment_id": str(payment.id), "user_id": str(payment.user_id)},
+            idempotency_key=f"{prefix}{len(earlier) + 1}",
+        )
+        report.queued_payment_ids.append(payment.id)
+        logger.info("Queued a split for waiting salary payment %s", payment.id)
+        audit_service.record(
+            session,
+            action="reconciliation.split_queued",
+            actor_role="system",
+            target_type="salary_payment",
+            target_id=str(payment.id),
+            metadata={"user_id": str(payment.user_id), "attempt": len(earlier) + 1},
+        )
+
+
 def reconcile(
     session_factory: sessionmaker[Session],
     *,
@@ -215,6 +260,7 @@ def reconcile(
     steps: tuple[Callable[[Session], None], ...] = (
         lambda session: reclaim_jobs(session, report, lease=lease, max_attempts=max_attempts),
         lambda session: requeue_transfers(session, report, lease=lease),
+        lambda session: sweep_unsplit_salary(session, report, lease=lease),
         lambda session: check_balances(session, report),
     )
     for step in steps:

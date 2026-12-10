@@ -129,6 +129,9 @@ At startup and every `RECONCILIATION_INTERVAL_SECONDS` (default 300) the worker:
   (`reconciliation.email_delivery_unknown`).
 - re-queues `pending` or `processing` payouts that have no job. A `processing` payout is looked
   up by its reference and is never submitted again.
+- queues a split for salary that is still waiting once its owner can be split: active user,
+  approved KYC, active salary account and at least one active rule (see
+  [catching up on waiting salary](#catching-up-on-waiting-salary)).
 
 ## Configuration
 
@@ -234,6 +237,19 @@ percentage rule takes a share of that payment. Daily and monthly limits add up a
   payment returns `409 OLDER_PAYMENT_FIRST`.
 - Runs recorded earlier that covered several payments together stay as they were, with
   `payment_count` above 1.
+
+## Catching up on waiting salary
+
+Salary that arrived before KYC approval or before a rule was active, or whose automatic split was
+deferred, is split without a pay-in or Run Now. The worker's periodic check queues one job per
+such user, which splits every waiting payment of theirs, oldest first, with the rules active at
+that moment. This starts within `RECONCILIATION_INTERVAL_SECONDS` of the user becoming eligible,
+so activating the first rule is enough to start it. Waiting salary has no age limit.
+
+- No job is queued while the user already has a split job pending or running.
+- If a payment is still unsplit after its job (for example Paystack payouts are not configured),
+  the next one waits `WORKER_JOB_LEASE_SECONDS`, doubling each time up to a day.
+- Each queued job is written to `audit_logs` (`reconciliation.split_queued`).
 
 ## Rules that are not paid
 

@@ -15,7 +15,7 @@ from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, exists, func, select
 from sqlalchemy.orm import Session
 
 from paysplit.common.config import get_settings
@@ -59,7 +59,7 @@ def _payment(
     if owner_id is not None:
         stmt = stmt.where(SalaryPayment.user_id == owner_id)
     if lock:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     payment = session.scalar(stmt)
     if payment is None or payment.user_id is None:
         raise NotFoundError(code="SALARY_PAYMENT_NOT_FOUND", message="Salary payment not found.")
@@ -176,24 +176,61 @@ def execution_for_payment(session: Session, payment_id: UUID) -> SplitExecution 
     )
 
 
+def _unsplit() -> tuple[ColumnElement[bool], ...]:
+    """What makes a salary payment confirmed and not yet consumed by any run."""
+    return (
+        SalaryPayment.status == "credited",
+        SalaryPayment.ledger_transaction_id.is_not(None),
+        SalaryPayment.id.not_in(select(SplitExecutionPayment.salary_payment_id)),
+        # Balance runs have no payment: a NULL inside NOT IN would match no row at all.
+        SalaryPayment.id.not_in(
+            select(SplitExecution.salary_payment_id).where(
+                SplitExecution.salary_payment_id.is_not(None)
+            )
+        ),
+    )
+
+
+def payments_ready_to_split(session: Session) -> list[SalaryPayment]:
+    """The oldest waiting payment of every owner an automatic run can split now.
+
+    Ready means an active user with approved KYC, an active salary account and at least one
+    active rule. ``execute_split`` checks all of it again under locks.
+    """
+    rows = session.execute(
+        select(SalaryPayment, User)
+        .join(User, User.id == SalaryPayment.user_id)
+        .join(CollectionAccount, CollectionAccount.id == SalaryPayment.collection_account_id)
+        .where(
+            *_unsplit(),
+            SalaryPayment.funding_provenance == _expected_provenance(session),
+            User.status == "active",
+            CollectionAccount.user_id == User.id,
+            CollectionAccount.status == "active",
+            exists().where(SplitRule.user_id == User.id, SplitRule.status == "active"),
+        )
+        .order_by(SalaryPayment.user_id, SalaryPayment.paid_at, SalaryPayment.id)
+    ).all()
+    oldest: dict[UUID, tuple[SalaryPayment, User]] = {}
+    for payment, user in rows:
+        oldest.setdefault(user.id, (payment, user))
+    ready = []
+    for payment, user in oldest.values():
+        try:
+            kyc_service.assert_kyc_approved(session, user, action="split_execution")
+        except ForbiddenError:
+            continue
+        ready.append(payment)
+    return ready
+
+
 def _unsplit_payments(
     session: Session, user_id: UUID, *, provenance: str | None, lock: bool
 ) -> list[SalaryPayment]:
     """Credited, posted salary payments no run has consumed yet, oldest first."""
     stmt = (
         select(SalaryPayment)
-        .where(
-            SalaryPayment.user_id == user_id,
-            SalaryPayment.status == "credited",
-            SalaryPayment.ledger_transaction_id.is_not(None),
-            SalaryPayment.id.not_in(select(SplitExecutionPayment.salary_payment_id)),
-            # Balance runs have no payment: a NULL inside NOT IN would match no row at all.
-            SalaryPayment.id.not_in(
-                select(SplitExecution.salary_payment_id).where(
-                    SplitExecution.salary_payment_id.is_not(None)
-                )
-            ),
-        )
+        .where(SalaryPayment.user_id == user_id, *_unsplit())
         .order_by(SalaryPayment.paid_at, SalaryPayment.id)
     )
     if provenance is not None:
@@ -512,6 +549,17 @@ def execute_split(
     A manual run splits ``payment_id``, which must be the oldest unsplit one. An automatic run
     splits every unsplit payment, oldest first, and returns the triggering payment's run.
     """
+    # Lock order everywhere: the user first, then payments. Locking the payment first let two
+    # workers splitting two payments of one user deadlock.
+    owner = _payment(session, payment_id, owner_id=owner_id, lock=False).user_id
+    user = session.scalar(
+        select(User)
+        .where(User.id == owner)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if user is None:
+        raise NotFoundError(code="USER_NOT_FOUND", message="User not found.")
     payment = _payment(session, payment_id, owner_id=owner_id, lock=True)
 
     def _already_run() -> SplitExecution | None:
@@ -548,12 +596,6 @@ def execute_split(
         raise ConflictError(
             code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
         )
-    user = session.scalar(select(User).where(User.id == payment.user_id).with_for_update())
-    if user is None:
-        raise NotFoundError(code="USER_NOT_FOUND", message="User not found.")
-    # Another run may have consumed this payment while we waited for the user lock.
-    if (existing := _already_run()) is not None:
-        return existing
     expected_provenance = (
         "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
     )
