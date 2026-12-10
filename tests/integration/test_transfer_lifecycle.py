@@ -351,3 +351,85 @@ def test_retry_resends_only_failed_payouts(split_api, pg_session_factory):  # no
     assert [(t["status"], t["reference"]) for t in history["items"]] == [
         ("success", f"{first.reference}_2")
     ]
+
+
+def test_retry_skips_payouts_of_deleted_rules(split_api, pg_session_factory):  # noqa: F811
+    client, user, headers, _settings = split_api
+    _wallet_id, payment_id = _prepare(split_api, pg_session_factory, "transfer-deleted-rule")
+    rule_ids = []
+    for priority, (name, amount) in enumerate((("Rent", 20_000), ("Allowance", 10_000)), 2):
+        beneficiary = client.post(
+            "/api/v1/beneficiaries",
+            headers=headers,
+            json={
+                "name": name,
+                "category": "rent",
+                "bank_code": "058",
+                "bank_name": "Guaranty Trust Bank",
+                "account_number": f"012345678{priority}",
+            },
+        )
+        assert beneficiary.status_code == 201, beneficiary.text
+        rule = client.post(
+            "/api/v1/rules",
+            headers=headers,
+            json={
+                "name": name,
+                "destination_type": "beneficiary",
+                "beneficiary_id": beneficiary.json()["id"],
+                "method": "fixed",
+                "value": amount,
+                "priority": priority,
+            },
+        )
+        assert rule.status_code == 201, rule.text
+        rule_ids.append(rule.json()["id"])
+        client.post(f"/api/v1/rules/{rule_ids[-1]}/activate", headers=headers)
+    run = client.post(
+        "/api/v1/splits/run-now",
+        headers=headers | {"Idempotency-Key": "deleted-rule-run"},
+        json={"salary_payment_id": str(payment_id), "confirm": True},
+    )
+    assert run.status_code == 200, run.text
+    run_url = f"/api/v1/splits/{run.json()['execution']['id']}"
+
+    def _transfers():
+        with pg_session_factory() as session:
+            return list(
+                session.scalars(
+                    select(BeneficiaryTransfer).where(BeneficiaryTransfer.user_id == user.id)
+                )
+            )
+
+    provider = SimulatedPaymentAdapter({t.reference: "failed" for t in _transfers()})
+    run_once(pg_session_factory, _StubEmailProvider(), batch_size=10, transfer_provider=provider)
+    assert [t.status for t in _transfers()] == ["failed", "failed"]
+
+    def _retryable():
+        items = client.get(run_url, headers=headers).json()["items"]
+        return {i["rule_name"]: i["retryable"] for i in items if i["status"] == "failed"}
+
+    assert _retryable() == {"Rent": True, "Allowance": True}
+    assert client.delete(f"/api/v1/rules/{rule_ids[1]}", headers=headers).status_code == 200
+    assert _retryable() == {"Rent": True, "Allowance": False}
+
+    retried = client.post(f"{run_url}/retry-failed", headers=headers)
+    assert retried.status_code == 200, retried.text
+    statuses = {i["rule_name"]: i["status"] for i in retried.json()["items"]}
+    assert (statuses["Rent"], statuses["Allowance"]) == ("pending", "failed")
+    assert sorted(t.amount_kobo for t in _transfers()) == [10_000, 20_000, 20_000]
+
+    # With every failed payout's rule deleted there is nothing left to resend.
+    run_once(
+        pg_session_factory,
+        _StubEmailProvider(),
+        batch_size=10,
+        transfer_provider=SimulatedPaymentAdapter(
+            {t.reference: "failed" for t in _transfers() if t.status == "pending"}
+        ),
+    )
+    assert client.delete(f"/api/v1/rules/{rule_ids[0]}", headers=headers).status_code == 200
+    nothing = client.post(f"{run_url}/retry-failed", headers=headers)
+    assert nothing.status_code == 409, nothing.text
+    assert nothing.json()["error"]["code"] == "NOTHING_TO_RETRY"
+    assert len(_transfers()) == 3

@@ -188,7 +188,8 @@ turned off). `PAYSTACK_MOCK_TRANSFERS=true` fakes only the send to the beneficia
 It is off by default, and startup fails if it is on with a key that is not `sk_test_` or with
 `APP_ENV=production`. Set it wherever the worker runs: in the API's environment with the embedded
 worker, or in the environment of `python -m paysplit.worker`. Payouts that already failed are not
-resent automatically; use `POST /api/v1/splits/{execution_id}/retry-failed`.
+resent automatically; use `POST /api/v1/splits/{execution_id}/retry-failed`. A retry skips
+payouts whose split rule has been deleted.
 
 ## Running in the sandbox
 

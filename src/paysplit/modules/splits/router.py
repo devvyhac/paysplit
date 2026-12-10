@@ -47,6 +47,8 @@ class SplitItemResponse(BaseModel):
     allocated_kobo: int
     status: str
     reason: str | None
+    # A failed payout that "retry failed" would send again.
+    retryable: bool = False
     destination_name: str | None = None
     destination_detail: str | None = None
     destination_balance_kobo: int | None = None

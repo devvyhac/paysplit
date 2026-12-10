@@ -896,8 +896,9 @@ def retry_failed_payouts(
 ) -> SplitExecution:
     """Send a run's failed or reversed beneficiary payouts again, all or none.
 
-    Wallet allocations and successful or in-flight payouts are never touched. The new
-    attempt uses the beneficiary's current bank details.
+    Wallet allocations and successful or in-flight payouts are never touched, and neither
+    are payouts whose rule has since been deleted. The new attempt uses the beneficiary's
+    current bank details.
     """
     # Same lock order as execution and transfer outcomes: user first, then the run.
     user = session.scalar(select(User).where(User.id == owner_id).with_for_update())
@@ -911,7 +912,9 @@ def retry_failed_payouts(
     items = list(
         session.scalars(
             select(SplitExecutionItem)
+            .join(SplitRule, SplitRule.id == SplitExecutionItem.rule_id)
             .where(
+                SplitRule.status != "deleted",
                 SplitExecutionItem.execution_id == execution.id,
                 SplitExecutionItem.destination_type == "beneficiary",
                 SplitExecutionItem.status.in_(("failed", "reversed")),
@@ -922,7 +925,7 @@ def retry_failed_payouts(
     )
     if not items:
         raise ConflictError(
-            code="NOTHING_TO_RETRY", message="This split run has no failed payouts."
+            code="NOTHING_TO_RETRY", message="This split run has no failed payouts to retry."
         )
     mode = _database_funding_mode(session)
     if execution.funding_provenance != (
@@ -1018,6 +1021,7 @@ def execution_response(session: Session, execution: SplitExecution) -> dict[str,
             Wallet if i.destination_type == "wallet" else Beneficiary, i.destination_id
         )
         info = _describe_destination(session, i.destination_type, destination)
+        rule = session.get(SplitRule, i.rule_id)
         if info["destination_name"] is None:
             info["destination_name"] = (i.destination_snapshot or {}).get("name")
         out.append(
@@ -1034,6 +1038,10 @@ def execution_response(session: Session, execution: SplitExecution) -> dict[str,
                 "allocated_kobo": i.allocated_kobo,
                 "status": i.status,
                 "reason": i.reason,
+                "retryable": i.destination_type == "beneficiary"
+                and i.status in ("failed", "reversed")
+                and rule is not None
+                and rule.status != "deleted",
                 **info,
                 # Executed wallet allocations are already in the live balance.
                 "destination_balance_after_kobo": info["destination_balance_kobo"],
