@@ -22,7 +22,7 @@ Verified = Annotated[User, Depends(require_verified_email)]
 TransactionType = Literal[
     "salary_received", "wallet_allocation", "beneficiary_transfer", "wallet_to_salary"
 ]
-TransactionStatus = Literal["pending", "processing", "success", "failed", "reversed"]
+TransactionStatus = Literal["pending", "processing", "retrying", "success", "failed", "reversed"]
 
 
 class TransactionSummary(BaseModel):
@@ -38,6 +38,7 @@ class TransactionSummary(BaseModel):
     occurred_at: datetime
     wallet_id: UUID | None
     beneficiary_id: UUID | None
+    category: str | None
     receipt_available: bool
 
 

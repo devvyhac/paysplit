@@ -35,7 +35,11 @@ from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.splits import service as splits_service
 from paysplit.modules.splits.router import ExecutionSummary
 from paysplit.modules.transactions.router import TransactionSummary
-from paysplit.modules.transactions.service import list_transactions, type_totals
+from paysplit.modules.transactions.service import (
+    UNFINISHED_STATUSES,
+    list_transactions,
+    type_totals,
+)
 from paysplit.modules.users import service as users_service
 from paysplit.modules.users.schemas import ProfileResponse
 from paysplit.modules.wallets.models import Wallet
@@ -271,9 +275,7 @@ def _wallets(session: Session, user: User) -> list[DashboardWallet]:
 
 
 def _pending_payouts(totals: dict[tuple[str, str], int]) -> int:
-    return totals.get(("beneficiary_transfer", "pending"), 0) + totals.get(
-        ("beneficiary_transfer", "processing"), 0
-    )
+    return sum(totals.get(("beneficiary_transfer", s), 0) for s in UNFINISHED_STATUSES)
 
 
 def get_balances(session: Session, *, user: User) -> BalancesResponse:

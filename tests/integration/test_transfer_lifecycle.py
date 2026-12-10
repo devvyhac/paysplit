@@ -338,6 +338,35 @@ def test_retry_resends_only_failed_payouts(split_api, pg_session_factory):  # no
     assert [t.status for t in attempts] == ["failed", "pending"]
     assert attempts[1].reference == f"{first.reference}_2"
 
+    def _history(**params):
+        response = client.get("/api/v1/transactions", headers=headers, params=params)
+        assert response.status_code == 200, response.text
+        return response.json()["items"]
+
+    # The new attempt is listed as retrying until it finishes; the stored status is unchanged.
+    (retrying,) = _history(status="retrying")
+    assert (retrying["reference"], retrying["category"]) == (f"{first.reference}_2", "rent")
+    assert retrying["receipt_available"] is False
+    assert _history(status="pending") == []
+    detail = client.get(f"/api/v1/transactions/{retrying['id']}", headers=headers).json()
+    assert detail["status"] == "retrying"
+    assert detail["status_note"]
+    dashboard = client.get("/api/v1/dashboard", headers=headers).json()
+    assert dashboard["pending_payouts_kobo"] == 20_000
+    today = datetime.now(UTC).date().isoformat()
+    statement = client.get(
+        "/api/v1/transactions/statement", headers=headers, params={"from": today, "to": today}
+    )
+    assert "# total_pending_kobo,20000" in statement.text
+    # Recategorising the beneficiary leaves history alone.
+    changed = client.patch(
+        f"/api/v1/beneficiaries/{beneficiary.json()['id']}",
+        headers=headers,
+        json={"category": "family"},
+    )
+    assert changed.status_code == 200, changed.text
+    assert {t["category"] for t in _history(type="beneficiary_transfer")} == {"rent"}
+
     # A late duplicate of the first failure must not disturb the new attempt.
     with pg_session_factory() as session:
         apply_outcome(
@@ -364,6 +393,7 @@ def test_retry_resends_only_failed_payouts(split_api, pg_session_factory):  # no
         ("success", f"{first.reference}_2"),
         ("failed", first.reference),
     ]
+    assert _history(status="retrying") == []
 
 
 def test_retry_skips_payouts_of_deleted_rules(split_api, pg_session_factory):  # noqa: F811

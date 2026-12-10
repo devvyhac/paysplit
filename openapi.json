@@ -2672,6 +2672,17 @@
             ],
             "title": "Beneficiary Id"
           },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
           "currency": {
             "title": "Currency",
             "type": "string"
@@ -2734,7 +2745,8 @@
           "currency",
           "occurred_at",
           "wallet_id",
-          "beneficiary_id"
+          "beneficiary_id",
+          "category"
         ],
         "title": "ExportTransaction",
         "type": "object"
@@ -5312,6 +5324,17 @@
             ],
             "title": "Beneficiary Id"
           },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
           "currency": {
             "title": "Currency",
             "type": "string"
@@ -5452,6 +5475,7 @@
           "occurred_at",
           "wallet_id",
           "beneficiary_id",
+          "category",
           "receipt_available",
           "provider_reference",
           "execution_id",
@@ -5512,6 +5536,17 @@
               }
             ],
             "title": "Beneficiary Id"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
           },
           "currency": {
             "title": "Currency",
@@ -5580,6 +5615,7 @@
           "occurred_at",
           "wallet_id",
           "beneficiary_id",
+          "category",
           "receipt_available"
         ],
         "title": "TransactionSummary",
@@ -11715,6 +11751,7 @@
                     {
                       "amount_kobo": 2700000,
                       "beneficiary_id": null,
+                      "category": "emergency",
                       "currency": "NGN",
                       "description": "Allocation to Rainy day",
                       "destination": "Rainy day",
@@ -11730,6 +11767,7 @@
                     {
                       "amount_kobo": 1500000,
                       "beneficiary_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+                      "category": "family",
                       "currency": "NGN",
                       "description": "Transfer to Sample payee",
                       "destination": "Sample payee",
@@ -13464,6 +13502,7 @@
                     {
                       "amount_kobo": 10000000,
                       "beneficiary_id": null,
+                      "category": null,
                       "currency": "NGN",
                       "description": "Salary received",
                       "destination": "Salary account",
@@ -13478,6 +13517,7 @@
                     {
                       "amount_kobo": 2000000,
                       "beneficiary_id": null,
+                      "category": "emergency",
                       "currency": "NGN",
                       "description": "Allocation to Rainy day",
                       "destination": "Rainy day",
@@ -17884,6 +17924,7 @@
                     "enum": [
                       "pending",
                       "processing",
+                      "retrying",
                       "success",
                       "failed",
                       "reversed"
@@ -18017,6 +18058,7 @@
                     {
                       "amount_kobo": 2700000,
                       "beneficiary_id": null,
+                      "category": "emergency",
                       "currency": "NGN",
                       "description": "Allocation to Rainy day",
                       "destination": "Rainy day",
@@ -18032,6 +18074,7 @@
                     {
                       "amount_kobo": 1500000,
                       "beneficiary_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+                      "category": "family",
                       "currency": "NGN",
                       "description": "Transfer to Sample payee",
                       "destination": "Sample payee",
@@ -18366,6 +18409,7 @@
                 "example": {
                   "amount_kobo": 2700000,
                   "beneficiary_id": null,
+                  "category": "emergency",
                   "currency": "NGN",
                   "description": "Allocation to Rainy day",
                   "destination": "Rainy day",

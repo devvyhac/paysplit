@@ -828,6 +828,7 @@
      "occurred_at": "2026-12-10T10:37:37.438956+01:00",
      "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
      "beneficiary_id": null,
+     "category": "emergency",
      "receipt_available": true
     },
     {
@@ -843,6 +844,7 @@
      "occurred_at": "2026-12-10T10:37:37.438956+01:00",
      "wallet_id": null,
      "beneficiary_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "category": "family",
      "receipt_available": false
     }
    ]
@@ -1001,7 +1003,8 @@
      "currency": "NGN",
      "occurred_at": "2026-12-10T10:37:36.100442+01:00",
      "wallet_id": null,
-     "beneficiary_id": null
+     "beneficiary_id": null,
+     "category": null
     },
     {
      "id": "allocation-41ecd69f-4acc-4b83-b36e-22d315cfc28e",
@@ -1015,7 +1018,8 @@
      "currency": "NGN",
      "occurred_at": "2026-12-10T10:37:36.738414+01:00",
      "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
-     "beneficiary_id": null
+     "beneficiary_id": null,
+     "category": "emergency"
     }
    ]
   }
@@ -1310,6 +1314,7 @@
      "occurred_at": "2026-12-10T10:37:37.438956+01:00",
      "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
      "beneficiary_id": null,
+     "category": "emergency",
      "receipt_available": true
     },
     {
@@ -1325,6 +1330,7 @@
      "occurred_at": "2026-12-10T10:37:37.438956+01:00",
      "wallet_id": null,
      "beneficiary_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "category": "family",
      "receipt_available": false
     }
    ]
@@ -1345,6 +1351,7 @@
    "occurred_at": "2026-12-10T10:37:37.438956+01:00",
    "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
    "beneficiary_id": null,
+   "category": "emergency",
    "receipt_available": true,
    "provider_reference": null,
    "execution_id": "ee4f44e5-3c65-42a1-b9fd-c24aafdbaa1c",

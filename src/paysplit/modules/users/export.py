@@ -110,6 +110,7 @@ class ExportTransaction(BaseResponse):
     occurred_at: datetime
     wallet_id: uuid.UUID | None
     beneficiary_id: uuid.UUID | None
+    category: str | None
 
 
 class DataExport(BaseResponse):

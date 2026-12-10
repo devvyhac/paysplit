@@ -390,6 +390,7 @@ def move_wallet_to_salary(
             "user_id": str(user.id),
             "wallet_id": str(wallet.id),
             "wallet_name": wallet.name,
+            "wallet_category": wallet.category,
             "kind": "internal",
         },
     )

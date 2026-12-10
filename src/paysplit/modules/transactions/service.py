@@ -3,6 +3,10 @@
 Transactions are a read model over the authoritative records: confirmed salary payments,
 wallet allocations from split runs, every attempt at a beneficiary transfer, and wallet-to-salary
 movements. Skipped rules move no money and are not transactions.
+
+``retrying`` is a label derived here, never stored: an unfinished transfer that sends an earlier
+failed or reversed payout again. The category is the wallet's or beneficiary's when the money
+moved; records made before it was stored show the current one.
 """
 
 from __future__ import annotations
@@ -13,11 +17,12 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, case, cast, func, literal, null, select, union_all
+from sqlalchemy import String, case, cast, exists, func, literal, null, select, union_all
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from paysplit.common.errors import BadRequestError, ConflictError, NotFoundError
+from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.ledger.models import LedgerAccount, LedgerEntry, LedgerTransaction
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.splits.models import (
@@ -33,7 +38,9 @@ from paysplit.modules.transactions.pdf import render_text_pdf
 from paysplit.modules.wallets.models import Wallet
 
 TYPES = ("salary_received", "wallet_allocation", "beneficiary_transfer", "wallet_to_salary")
-STATUSES = ("pending", "processing", "success", "failed", "reversed")
+STATUSES = ("pending", "processing", "retrying", "success", "failed", "reversed")
+# Not finished: the money has left the salary account but the outcome is not known yet.
+UNFINISHED_STATUSES = ("pending", "processing", "retrying")
 MAX_STATEMENT_ROWS = 10_000
 MAX_STATEMENT_DAYS = 366
 
@@ -72,6 +79,7 @@ def _union(user_id: UUID) -> Any:
         _null_uuid().label("beneficiary_id"),
         literal("").label("name"),
         _null_uuid().label("item_id"),
+        cast(null(), String).label("category"),
     ).where(SalaryPayment.user_id == user_id, SalaryPayment.status == "credited")
 
     # Names come from the snapshot stored with the run, so a later rename leaves history alone.
@@ -84,7 +92,9 @@ def _union(user_id: UUID) -> Any:
         .join(SplitExecution, SplitExecution.id == SplitExecutionItem.execution_id)
         .where(SplitExecution.user_id == user_id, SplitExecutionItem.status != "skipped")
     )
+    snapshot_category = SplitExecutionItem.destination_snapshot["category"].as_string()
     allocation = item_base.add_columns(
+        func.coalesce(snapshot_category, Wallet.category).label("category"),
         SplitExecutionItem.id.label("rid"),
         literal("allocation").label("kind"),
         literal("wallet_allocation").label("type"),
@@ -93,7 +103,25 @@ def _union(user_id: UUID) -> Any:
         SplitExecutionItem.created_at.label("occurred_at"),
         SplitExecutionItem.destination_id.label("wallet_id"),
         _null_uuid().label("beneficiary_id"),
-    ).where(SplitExecutionItem.destination_type == "wallet")
+    )
+    allocation = allocation.outerjoin(Wallet, Wallet.id == SplitExecutionItem.destination_id).where(
+        SplitExecutionItem.destination_type == "wallet"
+    )
+    # Another attempt for the same item can only be a failed one: at most one is ever live.
+    earlier = aliased(BeneficiaryTransfer)
+    is_retry = (
+        exists()
+        .where(
+            earlier.execution_item_id == BeneficiaryTransfer.execution_item_id,
+            earlier.id != BeneficiaryTransfer.id,
+            earlier.status.in_(("failed", "reversed")),
+        )
+        .correlate(BeneficiaryTransfer)
+    )
+    transfer_status = case(
+        (BeneficiaryTransfer.status.in_(("pending", "processing")) & is_retry, "retrying"),
+        else_=func.coalesce(BeneficiaryTransfer.status, SplitExecutionItem.status),
+    )
     # One row per transfer attempt, so a failed payout stays listed after it is retried.
     transfer = (
         item_base.add_columns(
@@ -104,7 +132,8 @@ def _union(user_id: UUID) -> Any:
                 BeneficiaryTransfer.reference,
                 literal("transfer:") + cast(SplitExecutionItem.id, String),
             ).label("reference"),
-            func.coalesce(BeneficiaryTransfer.status, SplitExecutionItem.status).label("status"),
+            transfer_status.label("status"),
+            func.coalesce(snapshot_category, Beneficiary.category).label("category"),
             func.coalesce(BeneficiaryTransfer.reserved_at, SplitExecutionItem.created_at).label(
                 "occurred_at"
             ),
@@ -114,6 +143,7 @@ def _union(user_id: UUID) -> Any:
         .outerjoin(
             BeneficiaryTransfer, BeneficiaryTransfer.execution_item_id == SplitExecutionItem.id
         )
+        .outerjoin(Beneficiary, Beneficiary.id == SplitExecutionItem.destination_id)
         .where(SplitExecutionItem.destination_type == "beneficiary")
     )
     move = (
@@ -132,6 +162,9 @@ def _union(user_id: UUID) -> Any:
                 LedgerTransaction.metadata_json["wallet_name"].as_string(), Wallet.name
             ).label("name"),
             _null_uuid().label("item_id"),
+            func.coalesce(
+                LedgerTransaction.metadata_json["wallet_category"].as_string(), Wallet.category
+            ).label("category"),
         )
         .join(LedgerTransaction, LedgerTransaction.id == WalletSalaryRequest.ledger_transaction_id)
         .outerjoin(Wallet, Wallet.id == WalletSalaryRequest.wallet_id)
@@ -151,6 +184,7 @@ def _union(user_id: UUID) -> Any:
             s.c.beneficiary_id,
             func.coalesce(func.nullif(s.c.name, ""), "destination").label("name"),
             s.c.item_id,
+            s.c.category,
         )  # fmt: skip
         for s in (salary.subquery(), allocation.subquery(), transfer.subquery(), move.subquery())
     ]
@@ -248,6 +282,7 @@ def _summary(row: Any) -> dict[str, Any]:
         "occurred_at": row.occurred_at,
         "wallet_id": row.wallet_id,
         "beneficiary_id": row.beneficiary_id,
+        "category": row.category,
         "receipt_available": row.status == "success",
     }
 
@@ -356,7 +391,7 @@ def get_transaction(
         detail["provider_reference"] = payment.provider_reference
     if kind == "transfer":
         _transfer_detail(session, detail, row.rid, pii_encryption_key)
-    if row.status in ("pending", "processing"):
+    if row.status in UNFINISHED_STATUSES:
         awaiting = item is not None and item.reason == AWAITING_APPROVAL_REASON
         detail["status_note"] = _AWAITING_APPROVAL_NOTE if awaiting else _UNCERTAIN_NOTE
     detail["receipt_available"] = row.status == "success"
@@ -473,9 +508,7 @@ def statement_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
         "wallet_allocations_kobo": total("wallet_allocation"),
         "beneficiary_transfers_kobo": total("beneficiary_transfer"),
         "wallet_to_salary_kobo": total("wallet_to_salary"),
-        "pending_kobo": sum(
-            r["amount_kobo"] for r in rows if r["status"] in ("pending", "processing")
-        ),
+        "pending_kobo": sum(r["amount_kobo"] for r in rows if r["status"] in UNFINISHED_STATUSES),
         "transaction_count": len(rows),
     }
 
@@ -541,7 +574,7 @@ def statement_csv(
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(
         ["date", "reference", "type", "description", "source", "destination", "status",
-         "amount_kobo", "amount_ngn", "currency"]
+         "amount_kobo", "amount_ngn", "currency", "category"]
     )  # fmt: skip
     for r in rows:
         writer.writerow(
@@ -552,6 +585,7 @@ def statement_csv(
                 r["amount_kobo"],
                 f"{r['amount_kobo'] // 100}.{r['amount_kobo'] % 100:02d}",
                 r["currency"],
+                _csv_cell(r["category"]),
             ]
         )  # fmt: skip
     writer.writerow([])

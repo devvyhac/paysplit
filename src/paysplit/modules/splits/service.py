@@ -807,6 +807,7 @@ def _destination_snapshot(destination_type: str, destination: Any) -> dict[str, 
     snapshot = {
         "name": getattr(destination, "name", ""),
         "destination_type": destination_type,
+        "category": getattr(destination, "category", None),
     }
     if destination_type == "beneficiary" and destination is not None:
         snapshot["bank_name"] = destination.bank_name

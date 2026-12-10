@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 
+from sqlalchemy import select
 from tests.integration.test_salary_collection import _auth_headers, _create_user
 from tests.integration.test_split_execution import _prepare, split_api  # noqa: F401
 
 from paysplit.modules.salary.models import SalaryPayment
+from paysplit.modules.splits.models import SplitExecutionItem
 
 BASE = "/api/v1/transactions"
 
@@ -35,6 +37,14 @@ def test_history_filters_detail_receipt_and_statement(split_api, pg_session_fact
     assert by_type["salary_received"]["amount_kobo"] == 100_000
     assert by_type["wallet_allocation"]["amount_kobo"] == 25_000
     assert by_type["wallet_allocation"]["destination"] == "Emergency"
+    assert by_type["wallet_allocation"]["category"] == "emergency"
+    assert by_type["salary_received"]["category"] is None
+    renamed = client.patch(
+        f"/api/v1/wallets/{wallet_id}", headers=headers, json={"category": "travel"}
+    )
+    assert renamed.status_code == 200, renamed.text
+    kept = client.get(BASE, headers=headers, params={"wallet_id": wallet_id}).json()["items"]
+    assert [i["category"] for i in kept] == ["emergency"]
     assert all(i["status"] == "success" and i["receipt_available"] for i in body["items"])
 
     only_alloc = client.get(BASE, headers=headers, params={"type": "wallet_allocation"})
@@ -84,6 +94,20 @@ def test_history_filters_detail_receipt_and_statement(split_api, pg_session_fact
     assert client.get(f"{BASE}/{alloc['id']}/receipt", headers=other_headers).status_code == 404
     assert client.get(f"{BASE}/not-an-id", headers=headers).status_code == 404
     assert client.get(BASE).status_code == 401
+
+
+def test_category_of_records_made_before_it_was_stored(split_api, pg_session_factory):  # noqa: F811
+    client, _user, headers, _settings = split_api
+    wallet_id, payment_id = _prepare(split_api, pg_session_factory, "tx-old-category")
+    _run_split(client, headers, payment_id, key="tx-old-category-run")
+    with pg_session_factory() as session:
+        item = session.scalar(select(SplitExecutionItem))
+        item.destination_snapshot = {
+            k: v for k, v in item.destination_snapshot.items() if k != "category"
+        }
+        session.commit()
+    rows = client.get(BASE, headers=headers, params={"wallet_id": wallet_id}).json()["items"]
+    assert [i["category"] for i in rows] == ["emergency"]
 
 
 def test_statement_balances_carry_over_and_add_up(split_api, pg_session_factory):  # noqa: F811

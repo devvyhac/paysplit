@@ -418,8 +418,9 @@ verified-funds requirement, same deduplication. A transfer reference PaySplit do
 acknowledged and ignored.
 
 `GET /transactions` lists every bank transfer attempt, so a failed payout stays visible after a
-retry. Names and account numbers are the ones used at the time, and `q` matches descriptions and
-references.
+retry. Names, account numbers and the wallet or beneficiary `category` are the ones used at the
+time, and `q` matches descriptions and references. A resent payout that has not finished has
+status `retrying`.
 
 `GET /me/export` returns the caller's profile, salary account, wallets and beneficiaries, split
 rules and transactions as one JSON download. Account numbers are masked; passwords, tokens and

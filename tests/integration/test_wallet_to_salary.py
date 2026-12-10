@@ -61,6 +61,13 @@ def test_wallet_to_salary_is_atomic_and_replay_safe(
             )
             assert conflict.status_code == 409
             assert conflict.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+            client.patch(
+                f"/api/v1/wallets/{wallet_id}", headers=headers, json={"category": "travel"}
+            )
+            (listed,) = client.get(
+                "/api/v1/transactions?type=wallet_to_salary", headers=headers
+            ).json()["items"]
+            assert listed["category"] == "emergency"
             insufficient = client.post(
                 endpoint,
                 headers=headers | {"Idempotency-Key": "return-too-much"},
