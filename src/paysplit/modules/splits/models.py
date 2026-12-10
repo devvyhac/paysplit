@@ -35,6 +35,12 @@ class SplitExecution(TimestampMixin, Base):
             name="ck_split_executions_status",
         ),
         CheckConstraint("currency = 'NGN'", name="ck_split_executions_currency"),
+        # Only a confirmed leftover-balance run may have no salary payment.
+        CheckConstraint(
+            "salary_payment_id IS NOT NULL OR (trigger = 'manual' "
+            "AND idempotency_key IS NOT NULL AND plan_token IS NOT NULL)",
+            name="ck_split_executions_source",
+        ),
         Index("ix_split_executions_owner_created", "user_id", "created_at"),
     )
 
@@ -42,9 +48,11 @@ class SplitExecution(TimestampMixin, Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )
-    salary_payment_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("salary_payments.id", ondelete="RESTRICT"), nullable=False
+    # NULL for a run over the leftover salary-account balance.
+    salary_payment_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("salary_payments.id", ondelete="RESTRICT")
     )
+    plan_token: Mapped[str | None] = mapped_column(String(64))
     trigger: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="successful")
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="NGN")

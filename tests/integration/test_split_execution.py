@@ -393,8 +393,10 @@ def test_run_covers_all_unsplit_payments_with_percentage_of_total(split_api, pg_
     assert run.json()["payment_count"] == 2
     assert run.json()["salary_balance_kobo"] == 335_000
     again = client.post("/api/v1/splits/preview", headers=headers, json={})
-    assert again.status_code == 409
-    assert again.json()["error"]["code"] == "NO_UNSPLIT_PAYMENT"
+    # Nothing unsplit is left, so the preview now offers the leftover balance.
+    assert again.status_code == 200, again.text
+    assert again.json()["source"] == "balance"
+    assert again.json()["base_amount_kobo"] == 335_000
 
 
 def test_wallet_totals_and_profile_dates_come_from_the_backend(split_api, pg_session_factory):

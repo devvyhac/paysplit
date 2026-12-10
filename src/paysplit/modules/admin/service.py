@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import func, select, tuple_
@@ -191,7 +191,8 @@ def _executions_by_payment(session: Session, payment_ids: list[UUID]) -> dict[UU
         .join(SplitExecution, SplitExecution.id == SplitExecutionPayment.execution_id)
         .where(SplitExecutionPayment.salary_payment_id.in_(payment_ids))
     )
-    return {row[0]: row for row in session.execute(direct.union(combined))}
+    # Only balance runs have no payment, and the filters above never match them.
+    return {cast(UUID, row[0]): row for row in session.execute(direct.union(combined))}
 
 
 def list_salary_payments(

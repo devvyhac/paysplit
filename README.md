@@ -43,7 +43,8 @@ verification through Didit, and transactional email through Brevo.
    beneficiary) and an amount (a fixed sum or a percentage of the salary).
 5. A **split** previews the plan, then runs it once per salary payment. Wallet allocations
    move money inside the ledger. Beneficiary payouts become bank transfers that the worker
-   dispatches and reconciles.
+   dispatches and reconciles. Once no salary is waiting to be split, the user can also split
+   [what is left in the salary account](#splitting-the-leftover-balance).
 6. Every step appears in the transaction history, with PDF receipts and CSV or PDF statements.
 
 All amounts are integers in **kobo**. Percentages are stored as basis points (10000 = 100%).
@@ -206,6 +207,25 @@ With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
 6. Preview and run the split (`POST /api/v1/splits/preview`, then `/run-now`).
 
 There is no admin signup. See [Admin accounts](#admin-accounts).
+
+## Splitting the leftover balance
+
+`POST /splits/preview` with `{}` covers all unsplit salary. When there is none, it plans over the
+current salary-account balance instead and returns `source: "balance"`, `salary_payment_id: null`
+and a `plan_token`. Percentage rules take a share of that balance and fixed rules are capped by
+it. Money reserved for pending payouts has already left the balance, so it is not included.
+
+Confirm with `POST /splits/run-now`, an `Idempotency-Key` and
+`{"plan_token": "<from the preview>", "confirm": true}`. Beneficiaries are paid.
+
+- The token covers the balance, every movement on the salary account, the active rules and the
+  beneficiaries' bank details. If any of them changed, or new salary arrived, the call returns
+  `409 PREVIEW_STALE` and nothing moves. Preview again.
+- Repeating a request with the same key and token returns the same run. The same key with another
+  token returns `409 IDEMPOTENCY_CONFLICT`.
+- KYC, account and per-transfer, daily and monthly limits are checked as for a salary split. A
+  limit shows in the preview as the `TIER_LIMIT_EXCEEDED` blocker with `limit_message`.
+- Only a confirmed run does this. Automatic splitting still acts on incoming salary only.
 
 ## Admin accounts
 

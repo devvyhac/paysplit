@@ -1,7 +1,13 @@
-"""Read-only split previews and idempotent wallet-only execution."""
+"""Split previews and idempotent execution.
+
+A run either covers every unsplit salary payment or, when there is none and the owner confirms
+a preview, the balance left in the salary account (``salary_payment_id`` is then NULL).
+"""
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -22,7 +28,7 @@ from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.kyc import service as kyc_service
 from paysplit.modules.ledger import service as ledger_service
-from paysplit.modules.ledger.models import LedgerEntry, LedgerTransaction
+from paysplit.modules.ledger.models import LedgerAccount, LedgerEntry, LedgerTransaction
 from paysplit.modules.rules.models import SplitRule
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.splits.models import (
@@ -91,16 +97,20 @@ def _verify_salary_credit(session: Session, payment: SalaryPayment) -> None:
 def _inputs(
     session: Session, payment: SalaryPayment, *, total_kobo: int, lock: bool = False
 ) -> tuple[list[SplitRuleInput], dict[UUID, tuple[SplitRule, Any]], int, list[str]]:
-    account = session.scalar(
-        select(CollectionAccount).where(CollectionAccount.id == payment.collection_account_id)
-    )
+    account = session.get(CollectionAccount, payment.collection_account_id)
     if account is None or account.user_id != payment.user_id:
         return [], {}, 0, ["ACCOUNT_INACTIVE"]
+    return _account_inputs(session, account, total_kobo=total_kobo, lock=lock)
+
+
+def _account_inputs(
+    session: Session, account: CollectionAccount, *, total_kobo: int, lock: bool = False
+) -> tuple[list[SplitRuleInput], dict[UUID, tuple[SplitRule, Any]], int, list[str]]:
     balance = ledger_service.get_account_balance(session, account.ledger_account_id)
     account_blockers = [] if account.status == "active" else ["ACCOUNT_INACTIVE"]
     rules_stmt = (
         select(SplitRule)
-        .where(SplitRule.user_id == payment.user_id, SplitRule.status == "active")
+        .where(SplitRule.user_id == account.user_id, SplitRule.status == "active")
         .order_by(SplitRule.priority, SplitRule.created_at, SplitRule.id)
     )
     if lock:
@@ -120,7 +130,7 @@ def _inputs(
                 .with_for_update()
                 .execution_options(populate_existing=True)
             )
-        available = bool(destination and destination.user_id == payment.user_id)
+        available = bool(destination and destination.user_id == account.user_id)
         if rule.destination_type == "wallet":
             available = available and destination.archived_at is None
         else:
@@ -167,7 +177,12 @@ def _unsplit_payments(
             SalaryPayment.status == "credited",
             SalaryPayment.ledger_transaction_id.is_not(None),
             SalaryPayment.id.not_in(select(SplitExecutionPayment.salary_payment_id)),
-            SalaryPayment.id.not_in(select(SplitExecution.salary_payment_id)),
+            # Balance runs have no payment: a NULL inside NOT IN would match no row at all.
+            SalaryPayment.id.not_in(
+                select(SplitExecution.salary_payment_id).where(
+                    SplitExecution.salary_payment_id.is_not(None)
+                )
+            ),
         )
         .order_by(SalaryPayment.paid_at, SalaryPayment.id)
     )
@@ -221,29 +236,57 @@ def _usage(
     return daily, monthly
 
 
-def _tier_blocked(session: Session, user: User, plan: Any, now: datetime) -> bool:
+def _assert_within_limits(
+    session: Session,
+    user: User,
+    plan: Any,
+    records: dict[UUID, tuple[SplitRule, Any]],
+    now: datetime,
+    *,
+    for_update: bool = False,
+) -> None:
+    """Per-transfer, daily and monthly tier limits over the whole plan, in priority order."""
     daily, monthly = _usage(session, user.id, now)
     for decision in plan.items:
-        if not decision.allocated_kobo:
+        amount = decision.allocated_kobo
+        if not amount:
             continue
         try:
             kyc_service.assert_can_disburse(
                 session,
                 user,
-                decision.allocated_kobo,
+                amount,
                 RestrictedActionKind.BENEFICIARY_PAYOUT
                 if decision.rule.destination_type == "beneficiary"
                 else RestrictedActionKind.SPLIT_EXECUTION,
                 daily_spent_kobo=daily,
                 monthly_spent_kobo=monthly,
+                for_update=for_update,
             )
         except ForbiddenError as exc:
             if exc.code == "TIER_LIMIT_EXCEEDED":
-                return True
+                rule = records[decision.rule.id][0]
+                exc.message = (
+                    f"{rule.name} (NGN {amount // 100:,}.{amount % 100:02d}): {exc.message}"
+                )
             raise
-        daily += decision.allocated_kobo
-        monthly += decision.allocated_kobo
-    return False
+        daily += amount
+        monthly += amount
+
+
+def _limit_message(
+    session: Session,
+    user: User,
+    plan: Any,
+    records: dict[UUID, tuple[SplitRule, Any]],
+) -> str | None:
+    try:
+        _assert_within_limits(session, user, plan, records, datetime.now(UTC))
+    except ForbiddenError as exc:
+        if exc.code == "TIER_LIMIT_EXCEEDED":
+            return exc.message
+        raise
+    return None
 
 
 def _gate_blockers(session: Session, user: User, amount: int) -> list[str]:
@@ -321,10 +364,117 @@ def _salary_balance(session: Session, payment: SalaryPayment) -> int:
     return max(0, ledger_service.get_account_balance(session, account.ledger_account_id))
 
 
+def _owner_account(session: Session, user_id: UUID) -> CollectionAccount | None:
+    return session.scalar(select(CollectionAccount).where(CollectionAccount.user_id == user_id))
+
+
+def _expected_provenance(session: Session) -> str:
+    return "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
+
+
+def _pays_beneficiaries(plan: Any) -> bool:
+    return any(
+        d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
+    )
+
+
+def _plan_token(
+    session: Session,
+    account: CollectionAccount,
+    balance: int,
+    rules: list[SplitRuleInput],
+    records: dict[UUID, tuple[SplitRule, Any]],
+) -> str:
+    """Fingerprint of everything a balance run depends on, as shown in its preview.
+
+    The entry count only grows, so a token stops matching after any movement on the salary
+    account, even one that brings the balance back to the same figure.
+    """
+    movements = session.scalar(
+        select(func.count())
+        .select_from(LedgerEntry)
+        .where(LedgerEntry.account_id == account.ledger_account_id)
+    )
+    state: list[Any] = [str(account.id), balance, movements]
+    for rule in rules:
+        destination = records[rule.id][1]
+        state.append(
+            [
+                str(rule.id),
+                rule.destination_type,
+                str(rule.destination_id),
+                rule.method,
+                rule.value,
+                rule.priority,
+                rule.destination_available,
+                getattr(destination, "bank_code", None),
+                getattr(destination, "account_number_encrypted", None),
+            ]
+        )
+    return hashlib.sha256(json.dumps(state).encode()).hexdigest()
+
+
+def _preview_balance(session: Session, user: User) -> dict[str, Any]:
+    """Advisory plan over what is left in the salary account once all salary has been split."""
+    account = _owner_account(session, user.id)
+    balance = (
+        ledger_service.get_account_balance(session, account.ledger_account_id) if account else 0
+    )
+    if account is None or balance <= 0:
+        raise ConflictError(
+            code="NO_UNSPLIT_PAYMENT",
+            message="There is no unsplit salary and nothing left in your salary account.",
+        )
+    rules, records, available, blockers = _account_inputs(session, account, total_kobo=balance)
+    blockers.extend(_gate_blockers(session, user, available))
+    plan = plan_split(balance, available, rules)
+    result = _preview_result(session, user, plan, records, blockers, _expected_provenance(session))
+    return result | {
+        "source": "balance",
+        "salary_payment_id": None,
+        "plan_token": _plan_token(session, account, balance, rules, records),
+        "currency": account.currency,
+        "payment_count": 0,
+        "base_amount_kobo": balance,
+        "available_amount_kobo": available,
+        "salary_balance_kobo": balance,
+    }
+
+
+def _preview_result(
+    session: Session,
+    user: User,
+    plan: Any,
+    records: dict[UUID, tuple[SplitRule, Any]],
+    blockers: list[str],
+    provenance: str,
+) -> dict[str, Any]:
+    """The items, remainder and blockers common to both kinds of preview."""
+    limit_message = None
+    if not any(decision.allocated_kobo > 0 for decision in plan.items):
+        blockers.append("NO_ALLOCATIONS")
+    if not {"ACCOUNT_INACTIVE", "KYC_REQUIRED"}.intersection(blockers):
+        limit_message = _limit_message(session, user, plan, records)
+        if limit_message:
+            blockers.append("TIER_LIMIT_EXCEEDED")
+    if (
+        provenance == "provider_verified"
+        and not _paystack_payouts_configured()
+        and _pays_beneficiaries(plan)
+    ):
+        blockers.append("PAYOUT_PROVIDER_UNAVAILABLE")
+    return {
+        "remaining_kobo": plan.remaining_kobo,
+        "items": _serialize(session, plan, records),
+        "blockers": sorted(set(blockers)),
+        "limit_message": limit_message,
+    }
+
+
 def preview_split(
     session: Session, *, owner_id: UUID, payment_id: UUID | None = None
 ) -> dict[str, Any]:
-    """Advisory plan over ALL of the owner's unsplit salary, as one run would see it."""
+    """Advisory plan over ALL of the owner's unsplit salary, or over the leftover balance."""
     if payment_id is not None:
         payment = _payment(session, payment_id, owner_id=owner_id, lock=False)
         if payment.status != "credited" or payment.ledger_transaction_id is None:
@@ -338,19 +488,14 @@ def preview_split(
     user = session.get(User, owner_id)
     if user is None:
         raise NotFoundError(code="USER_NOT_FOUND", message="User not found.")
-    expected_provenance = (
-        "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
-    )
+    expected_provenance = _expected_provenance(session)
     candidates = _unsplit_payments(session, owner_id, provenance=None, lock=False)
     if payment_id is not None and payment_id not in {p.id for p in candidates}:
         raise ConflictError(
             code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
         )
     if not candidates:
-        raise ConflictError(
-            code="NO_UNSPLIT_PAYMENT",
-            message="No unsplit salary found. Receive salary into your account first.",
-        )
+        return _preview_balance(session, user)
     blockers: list[str] = []
     payments = [p for p in candidates if p.funding_provenance == expected_provenance]
     if not payments:
@@ -364,30 +509,15 @@ def preview_split(
     blockers.extend(account_blockers)
     blockers.extend(_gate_blockers(session, user, available))
     plan = plan_split(base, available, rules)
-    if not any(decision.allocated_kobo > 0 for decision in plan.items):
-        blockers.append("NO_ALLOCATIONS")
-    if not {"ACCOUNT_INACTIVE", "KYC_REQUIRED"}.intersection(blockers) and _tier_blocked(
-        session, user, plan, datetime.now(UTC)
-    ):
-        blockers.append("TIER_LIMIT_EXCEEDED")
-    if (
-        expected_provenance == "provider_verified"
-        and not _paystack_payouts_configured()
-        and any(
-            d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
-        )
-    ):
-        blockers.append("PAYOUT_PROVIDER_UNAVAILABLE")
-    return {
+    result = _preview_result(session, user, plan, records, blockers, expected_provenance)
+    return result | {
+        "source": "salary",
         "salary_payment_id": anchor.id,
         "currency": anchor.currency,
         "payment_count": len(payments),
         "base_amount_kobo": base,
         "available_amount_kobo": available,
-        "remaining_kobo": plan.remaining_kobo,
         "salary_balance_kobo": _salary_balance(session, anchor),
-        "items": _serialize(session, plan, records),
-        "blockers": sorted(set(blockers)),
     }
 
 
@@ -487,9 +617,7 @@ def execute_split(
     if (
         expected_provenance == "provider_verified"
         and not _paystack_payouts_configured()
-        and any(
-            d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
-        )
+        and _pays_beneficiaries(plan)
     ):
         if trigger == "automatic":
             return None
@@ -499,35 +627,154 @@ def execute_split(
         )
     # Tier limits share a user-level serialization lock, including committed reserves.
     now = datetime.now(UTC)
-    daily, monthly = _usage(session, user.id, now)
-    projected_daily = daily
-    projected_monthly = monthly
-    for d in plan.items:
-        if d.allocated_kobo:
-            try:
-                kyc_service.assert_can_disburse(
-                    session,
-                    user,
-                    d.allocated_kobo,
-                    RestrictedActionKind.BENEFICIARY_PAYOUT
-                    if d.rule.destination_type == "beneficiary"
-                    else RestrictedActionKind.SPLIT_EXECUTION,
-                    daily_spent_kobo=projected_daily,
-                    monthly_spent_kobo=projected_monthly,
-                    for_update=True,
-                )
-            except ForbiddenError:
-                if trigger == "automatic":
-                    return None
-                raise
-            projected_daily += d.allocated_kobo
-            projected_monthly += d.allocated_kobo
+    try:
+        _assert_within_limits(session, user, plan, records, now, for_update=True)
+    except ForbiddenError:
+        if trigger == "automatic":
+            return None
+        raise
+    account = session.get(CollectionAccount, anchor.collection_account_id)
+    assert account is not None
+    return _record_execution(
+        session,
+        user=user,
+        account=account,
+        payments=payments,
+        plan=plan,
+        records=records,
+        base=base,
+        available=available,
+        trigger=trigger,
+        provenance=expected_provenance,
+        idempotency_key=idempotency_key,
+        plan_token=None,
+        pii_encryption_key=pii_encryption_key,
+        now=now,
+    )
 
+
+def execute_balance_split(
+    session: Session,
+    *,
+    owner_id: UUID,
+    plan_token: str,
+    idempotency_key: str,
+    pii_encryption_key: str | None = None,
+) -> SplitExecution:
+    """Split the leftover salary-account balance exactly as the owner previewed it."""
+    # The user lock serialises every run, retry and wallet move for this owner.
+    user = session.scalar(
+        select(User)
+        .where(User.id == owner_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if user is None:
+        raise NotFoundError(code="USER_NOT_FOUND", message="User not found.")
+    existing = session.scalar(
+        select(SplitExecution).where(
+            SplitExecution.user_id == owner_id,
+            SplitExecution.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        if existing.plan_token == plan_token:
+            return existing
+        raise ConflictError(
+            code="IDEMPOTENCY_CONFLICT", message="This key was used for another split."
+        )
+    stale = ConflictError(
+        code="PREVIEW_STALE",
+        message="Your balance, salary or rules changed since the preview. Preview again.",
+    )
+    account = _owner_account(session, owner_id)
+    if account is None:
+        raise stale
+    # Salary credits lock this ledger account, so none can land between these checks and commit.
+    balance = int(
+        session.scalar(
+            select(LedgerAccount.cached_balance)
+            .where(LedgerAccount.id == account.ledger_account_id)
+            .with_for_update()
+        )
+        or 0
+    )
+    if _unsplit_payments(session, owner_id, provenance=None, lock=False):
+        raise stale
+    rules, records, available, readiness = _account_inputs(
+        session, account, total_kobo=balance, lock=True
+    )
+    if plan_token != _plan_token(session, account, balance, rules, records):
+        raise stale
+    if readiness:
+        raise ForbiddenError(code=readiness[0], message="The salary account is not active.")
+    kyc_service.assert_kyc_approved(session, user, action="split_execution", for_update=True)
+    plan = plan_split(balance, available, rules)
+    if not any(d.allocated_kobo > 0 for d in plan.items):
+        raise ConflictError(code="NO_ALLOCATIONS", message="No split rules can allocate funds.")
+    provenance = _expected_provenance(session)
+    if (
+        provenance == "provider_verified"
+        and not _paystack_payouts_configured()
+        and _pays_beneficiaries(plan)
+    ):
+        raise ConflictError(
+            code="PAYOUT_PROVIDER_UNAVAILABLE",
+            message="Paystack payouts are not configured for verified-funds mode.",
+        )
+    now = datetime.now(UTC)
+    _assert_within_limits(session, user, plan, records, now, for_update=True)
+    return _record_execution(
+        session,
+        user=user,
+        account=account,
+        payments=[],
+        plan=plan,
+        records=records,
+        base=balance,
+        available=available,
+        trigger="manual",
+        provenance=provenance,
+        idempotency_key=idempotency_key,
+        plan_token=plan_token,
+        pii_encryption_key=pii_encryption_key,
+        now=now,
+    )
+
+
+def _record_execution(
+    session: Session,
+    *,
+    user: User,
+    account: CollectionAccount,
+    payments: list[SalaryPayment],
+    plan: Any,
+    records: dict[UUID, tuple[SplitRule, Any]],
+    base: int,
+    available: int,
+    trigger: Literal["automatic", "manual"],
+    provenance: str,
+    idempotency_key: str | None,
+    plan_token: str | None,
+    pii_encryption_key: str | None,
+    now: datetime,
+) -> SplitExecution:
+    """Persist a checked plan and move its money. No payments means a leftover-balance run."""
+    anchor = payments[-1] if payments else None
+    source = (
+        {
+            "salary_payment_id": str(anchor.id),
+            "salary_payment_ids": [str(p.id) for p in payments],
+        }
+        if anchor
+        else {}
+    )
     successful_count = sum(1 for item in plan.items if item.allocated_kobo > 0)
     skipped_count = sum(1 for item in plan.items if item.allocated_kobo == 0)
     execution = SplitExecution(
         user_id=user.id,
-        salary_payment_id=anchor.id,
+        salary_payment_id=anchor.id if anchor else None,
+        plan_token=plan_token,
         trigger=trigger,
         status=(
             "pending"
@@ -545,8 +792,8 @@ def execute_split(
             )
             else now
         ),
-        currency=anchor.currency,
-        funding_provenance=expected_provenance,
+        currency=account.currency,
+        funding_provenance=provenance,
         base_amount_kobo=base,
         available_amount_kobo=available,
         remaining_kobo=plan.remaining_kobo,
@@ -594,8 +841,6 @@ def execute_split(
         session.add(item)
         session.flush()
         if decision.allocated_kobo:
-            account = session.get(CollectionAccount, anchor.collection_account_id)
-            assert account is not None
             if rule.destination_type == "wallet":
                 assert isinstance(destination, Wallet)
                 posting = ledger_service.post_plan(
@@ -603,15 +848,14 @@ def execute_split(
                     plan_wallet_allocation(
                         salary_account_id=account.ledger_account_id,
                         wallet_account_id=destination.ledger_account_id,
-                        amount=Money(decision.allocated_kobo, anchor.currency),
+                        amount=Money(decision.allocated_kobo, account.currency),
                         execution_item_id=item.id,
                     ),
                     metadata={
                         "user_id": str(user.id),
-                        "salary_payment_id": str(anchor.id),
-                        "salary_payment_ids": [str(p.id) for p in payments],
+                        **source,
                         "execution_id": str(execution.id),
-                        "funding_provenance": expected_provenance,
+                        "funding_provenance": provenance,
                     },
                 )
                 item.wallet_ledger_transaction_id = posting.id
@@ -633,10 +877,10 @@ def execute_split(
         target_type="split_execution",
         target_id=str(execution.id),
         metadata={
-            "salary_payment_id": str(anchor.id),
+            "salary_payment_id": str(anchor.id) if anchor else None,
             "payment_count": len(payments),
             "trigger": trigger,
-            "funding_provenance": expected_provenance,
+            "funding_provenance": provenance,
         },
     )
     session.flush()
@@ -695,8 +939,7 @@ def retry_failed_payouts(
     if user.status != "active":
         raise ForbiddenError(code="ACCOUNT_INACTIVE", message="The account is not active.")
     kyc_service.assert_kyc_approved(session, user, action="beneficiary_payout", for_update=True)
-    payment = _payment(session, execution.salary_payment_id, owner_id=owner_id, lock=False)
-    account = session.get(CollectionAccount, payment.collection_account_id)
+    account = _owner_account(session, owner_id)
     if account is None or account.status != "active":
         raise ForbiddenError(code="ACCOUNT_INACTIVE", message="The salary account is not active.")
 
@@ -757,6 +1000,10 @@ def retry_failed_payouts(
     return execution
 
 
+def _source(execution: SplitExecution) -> str:
+    return "salary" if execution.salary_payment_id else "balance"
+
+
 def execution_response(session: Session, execution: SplitExecution) -> dict[str, Any]:
     items = list(
         session.scalars(
@@ -792,20 +1039,27 @@ def execution_response(session: Session, execution: SplitExecution) -> dict[str,
                 "destination_balance_after_kobo": info["destination_balance_kobo"],
             }
         )
-    payment = session.get(SalaryPayment, execution.salary_payment_id)
+    account = _owner_account(session, execution.user_id)
     return {
+        "source": _source(execution),
         "salary_payment_id": execution.salary_payment_id,
         "currency": execution.currency,
         "base_amount_kobo": execution.base_amount_kobo,
         "available_amount_kobo": execution.available_amount_kobo,
         "remaining_kobo": execution.remaining_kobo,
-        "payment_count": session.scalar(
+        "payment_count": 0
+        if execution.salary_payment_id is None
+        else session.scalar(
             select(func.count())
             .select_from(SplitExecutionPayment)
             .where(SplitExecutionPayment.execution_id == execution.id)
         )
         or 1,
-        "salary_balance_kobo": _salary_balance(session, payment) if payment else None,
+        "salary_balance_kobo": max(
+            0, ledger_service.get_account_balance(session, account.ledger_account_id)
+        )
+        if account
+        else None,
         "execution": {"id": execution.id, "trigger": execution.trigger, "status": execution.status},
         "items": out,
     }
@@ -832,6 +1086,7 @@ def list_executions(
         "items": [
             {
                 "id": e.id,
+                "source": _source(e),
                 "salary_payment_id": e.salary_payment_id,
                 "trigger": e.trigger,
                 "status": e.status,
