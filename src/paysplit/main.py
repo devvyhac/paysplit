@@ -12,8 +12,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from paysplit.adapters.email.brevo import BrevoEmailProvider
-from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
-from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
 from paysplit.adapters.verification.didit import DiditVerificationAdapter
 from paysplit.adapters.verification.router import VerificationRouter
 from paysplit.common.config import Settings, get_settings
@@ -38,7 +36,7 @@ from paysplit.modules.transactions.router import router as transactions_router
 from paysplit.modules.users.router import router as users_router
 from paysplit.modules.wallets.router import router as wallets_router
 from paysplit.modules.webhooks.router import router as webhooks_router
-from paysplit.worker import build_transfer_provider, run_forever
+from paysplit.worker import build_account_provider, build_transfer_provider, run_forever
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -81,6 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         and resolved_settings.PAYOUT_FUNDING_MODE == "simulator"
                     ),
                     "transfer_provider": build_transfer_provider(resolved_settings),
+                    "account_provider": _app.state.payment_provider,
                     "reconcile_interval_seconds": (
                         resolved_settings.RECONCILIATION_INTERVAL_SECONDS
                     ),
@@ -115,22 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout_seconds=resolved_settings.DIDIT_TIMEOUT_SECONDS,
     )
     app.state.verification_router = VerificationRouter({"NG": didit_adapter})
-    if resolved_settings.payment_simulator_enabled:
-        app.state.payment_provider = SimulatedPaymentAdapter()
-    else:
-        app.state.payment_provider = PaystackPaymentAdapter(
-            secret_key=resolved_settings.PAYSTACK_SECRET_KEY,
-            webhook_secret=resolved_settings.PAYSTACK_WEBHOOK_SECRET,
-            base_url=resolved_settings.PAYSTACK_BASE_URL,
-            timeout_seconds=resolved_settings.PAYSTACK_TIMEOUT_SECONDS,
-            preferred_bank=resolved_settings.PAYSTACK_DVA_PREFERRED_BANK,
-            app_env=resolved_settings.APP_ENV,
-            # Sandbox only: test keys have a tiny daily quota for live account lookups.
-            resolve_accounts_locally=(
-                resolved_settings.APP_ENV != "production"
-                and resolved_settings.PAYSTACK_SECRET_KEY.startswith("sk_test_")
-            ),
-        )
+    app.state.payment_provider = build_account_provider(resolved_settings)
 
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(

@@ -152,6 +152,7 @@ def build_app(settings: Settings) -> FastAPI:
                 "stop_event": stop,
                 "simulator_enabled": True,
                 "transfer_provider": build_transfer_provider(settings),
+                "account_provider": app.state.payment_provider,
             },
             daemon=True,
         )

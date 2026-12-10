@@ -18,7 +18,12 @@ from paysplit.core.money import Money
 from paysplit.modules.auth.models import User
 from paysplit.modules.notifications import email_templates
 from paysplit.modules.notifications.models import Notification
-from paysplit.worker import JOB_TYPE_KYC_NOTIFICATION, JOB_TYPE_SEND_EMAIL, enqueue_job
+from paysplit.worker import (
+    JOB_TYPE_KYC_NOTIFICATION,
+    JOB_TYPE_PROVISION_ACCOUNT,
+    JOB_TYPE_SEND_EMAIL,
+    enqueue_job,
+)
 
 if TYPE_CHECKING:
     from paysplit.modules.kyc.models import KycVerification
@@ -193,7 +198,10 @@ _KYC_RESULTS = frozenset(
 
 
 def kyc_result(session: Session, *, ver: KycVerification, previous_status: str | None) -> None:
-    """Email and notify the owner when a verification newly reaches a result."""
+    """Email and notify the owner when a verification newly reaches a result.
+
+    An approval also queues the owner's salary account.
+    """
     status = ver.overall_status
     if status == previous_status or status not in _KYC_RESULTS:
         return
@@ -212,6 +220,13 @@ def kyc_result(session: Session, *, ver: KycVerification, previous_status: str |
             "overall_status": status,
         },
     )
+    if status == KycStatus.APPROVED:
+        enqueue_job(
+            session,
+            job_type=JOB_TYPE_PROVISION_ACCOUNT,
+            idempotency_key=f"provision_account:{ver.id}",
+            payload={"user_id": str(user.id)},
+        )
 
 
 def payout_succeeded(

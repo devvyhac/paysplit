@@ -43,6 +43,7 @@ JOB_TYPE_EXECUTE_SPLIT = "execute_split"
 JOB_TYPE_SIMULATED_PAY_IN = "simulated_pay_in"
 JOB_TYPE_DISPATCH_TRANSFER = "dispatch_transfer"
 JOB_TYPE_VERIFY_TRANSFER = "verify_transfer"
+JOB_TYPE_PROVISION_ACCOUNT = "provision_salary_account"
 REGISTERED_JOB_TYPES: frozenset[str] = frozenset(
     {
         JOB_TYPE_SEND_EMAIL,
@@ -50,6 +51,7 @@ REGISTERED_JOB_TYPES: frozenset[str] = frozenset(
         JOB_TYPE_EXECUTE_SPLIT,
         JOB_TYPE_DISPATCH_TRANSFER,
         JOB_TYPE_VERIFY_TRANSFER,
+        JOB_TYPE_PROVISION_ACCOUNT,
     }
 )
 
@@ -163,7 +165,9 @@ def enqueue_job(
     return job
 
 
-def _claim_next_job(session: Session) -> Job | None:
+def _claim_next_job(
+    session: Session, job_types: frozenset[str] = REGISTERED_JOB_TYPES
+) -> Job | None:
     """Claim one due pending job using FOR UPDATE SKIP LOCKED."""
     now = datetime.now(UTC)
     stmt = (
@@ -171,7 +175,7 @@ def _claim_next_job(session: Session) -> Job | None:
         .where(
             Job.status == "pending",
             Job.run_at <= now,
-            Job.job_type.in_(REGISTERED_JOB_TYPES),
+            Job.job_type.in_(job_types),
         )
         .order_by(Job.run_at.asc())
         .limit(1)
@@ -518,6 +522,54 @@ def _process_split_job(
                     retry_session.commit()
 
 
+def _process_provision_job(
+    session_factory: sessionmaker[Session], job: Job, provider: Any, *, max_attempts: int
+) -> None:
+    """Open the salary account of a newly verified user through the same path as the API."""
+    from paysplit.common.errors import ForbiddenError
+    from paysplit.modules.auth.models import User
+    from paysplit.modules.collection_accounts import service as account_service
+
+    error: str | None = None
+    retry_in: timedelta | None = None
+    try:
+        with session_factory() as session:
+            user = session.get(User, uuid.UUID(str(job.payload.get("user_id"))))
+        if user is not None:
+            account_service.provision_collection_account(
+                session_factory, payment_provider=provider, user=user
+            )
+    except ForbiddenError as exc:
+        # No longer verified or active: nothing to open, and retrying would not change that.
+        error = exc.code
+    except Exception as exc:
+        error = scrub_string(f"{type(exc).__name__}: {exc}")[:1000]
+        # Another attempt holds the account, or its outcome is unknown: wait until it is stale.
+        if getattr(exc, "code", "") in {
+            "PROVISIONING_IN_PROGRESS",
+            "PROVISIONING_OUTCOME_UNKNOWN",
+        }:
+            retry_in = account_service.PENDING_STALE_AFTER
+        else:
+            retry_in = timedelta(minutes=min(60, 2 ** (job.attempts - 1)))
+
+    with session_factory() as session:
+        db_job = _owned_job(session, job)
+        if db_job is None:
+            return
+        db_job.locked_at = None
+        db_job.last_error = error
+        if retry_in is None:
+            db_job.status = "completed"
+        elif db_job.attempts < max_attempts:
+            db_job.status = "pending"
+            db_job.run_at = datetime.now(UTC) + retry_in
+        else:
+            db_job.status = "dead_letter"
+            logger.error("Salary account provisioning gave up on job %s: %s", job.id, error)
+        session.commit()
+
+
 _DEFINITE_FAILURE_CODES = frozenset(
     {"INVALID_BANK_ACCOUNT", "INVALID_TRANSFER", "PAYMENT_PROVIDER_NOT_CONFIGURED"}
 )
@@ -791,8 +843,16 @@ def run_once(
     batch_size: int = 20,
     simulator_enabled: bool = False,
     transfer_provider: Any | None = None,
+    account_provider: Any | None = None,
 ) -> int:
-    """Claim and process up to `batch_size` due jobs. Returns count processed."""
+    """Claim and process up to `batch_size` due jobs. Returns count processed.
+
+    Without an `account_provider`, salary account jobs are left queued: there is no safe default
+    for the provider that opens real bank accounts.
+    """
+    job_types = REGISTERED_JOB_TYPES
+    if account_provider is None:
+        job_types = job_types - {JOB_TYPE_PROVISION_ACCOUNT}
     processed = 0
     for _ in range(batch_size):
         with session_factory() as session:
@@ -801,7 +861,7 @@ def run_once(
             ):
                 processed += 1
                 continue
-            job = _claim_next_job(session)
+            job = _claim_next_job(session, job_types)
         if job is None:
             break
         if job.job_type == JOB_TYPE_SEND_EMAIL:
@@ -826,6 +886,10 @@ def run_once(
 
                 transfer_provider = SimulatedPaymentAdapter()
             _process_transfer_job(session_factory, job, transfer_provider)
+        elif job.job_type == JOB_TYPE_PROVISION_ACCOUNT:
+            _process_provision_job(
+                session_factory, job, account_provider, max_attempts=max_attempts
+            )
         else:
             with session_factory() as session:
                 db_job = session.get(Job, job.id)
@@ -847,6 +911,7 @@ def run_forever(
     stop_event: threading.Event | None = None,
     simulator_enabled: bool = False,
     transfer_provider: Any | None = None,
+    account_provider: Any | None = None,
     reconcile_interval_seconds: float = DEFAULT_RECONCILIATION_INTERVAL_SECONDS,
     job_lease_seconds: float = DEFAULT_JOB_LEASE_SECONDS,
 ) -> None:
@@ -866,6 +931,7 @@ def run_forever(
                 max_attempts=max_attempts,
                 simulator_enabled=simulator_enabled,
                 transfer_provider=transfer_provider,
+                account_provider=account_provider,
             )
             if count > 0:
                 poll_interval = min_poll_seconds
@@ -904,6 +970,28 @@ def build_transfer_provider(settings: Any) -> Any:
     )
 
 
+def build_account_provider(settings: Any) -> Any:
+    """Adapter for salary accounts, pay-ins and bank lookups, shared by the API and worker."""
+    if settings.payment_simulator_enabled:
+        from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
+
+        return SimulatedPaymentAdapter()
+    from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
+
+    return PaystackPaymentAdapter(
+        secret_key=settings.PAYSTACK_SECRET_KEY,
+        webhook_secret=settings.PAYSTACK_WEBHOOK_SECRET,
+        base_url=settings.PAYSTACK_BASE_URL,
+        timeout_seconds=settings.PAYSTACK_TIMEOUT_SECONDS,
+        preferred_bank=settings.PAYSTACK_DVA_PREFERRED_BANK,
+        app_env=settings.APP_ENV,
+        # Sandbox only: test keys have a tiny daily quota for live account lookups.
+        resolve_accounts_locally=(
+            settings.APP_ENV != "production" and settings.PAYSTACK_SECRET_KEY.startswith("sk_test_")
+        ),
+    )
+
+
 def main() -> None:
     """Standalone CLI entrypoint (`python -m paysplit.worker`)."""
     from paysplit.adapters.email.brevo import BrevoEmailProvider
@@ -930,6 +1018,7 @@ def main() -> None:
                 settings.payment_simulator_enabled and settings.PAYOUT_FUNDING_MODE == "simulator"
             ),
             transfer_provider=build_transfer_provider(settings),
+            account_provider=build_account_provider(settings),
             reconcile_interval_seconds=settings.RECONCILIATION_INTERVAL_SECONDS,
             job_lease_seconds=settings.WORKER_JOB_LEASE_SECONDS,
         )

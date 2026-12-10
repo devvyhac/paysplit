@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -22,6 +24,22 @@ from paysplit.modules.kyc import service as kyc_service
 from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.users.models import UserProfile
 
+# One attempt makes at most four provider calls, so a `pending` account this old has none in flight.
+PENDING_STALE_AFTER = timedelta(minutes=10)
+
+
+def _is_stale_pending(acct: CollectionAccount) -> bool:
+    """True when an attempt was abandoned and nothing is stored that the provider answered.
+
+    A pending account with a `provider_account_id` got an answer PaySplit could not use (its
+    number already belongs to another user); that one needs support, not another attempt.
+    """
+    return (
+        acct.status == "pending"
+        and acct.provider_account_id is None
+        and acct.updated_at < datetime.now(UTC) - PENDING_STALE_AFTER
+    )
+
 
 def _to_response(acct: CollectionAccount) -> SalaryAccountResponse:
     return SalaryAccountResponse(
@@ -34,6 +52,7 @@ def _to_response(acct: CollectionAccount) -> SalaryAccountResponse:
         currency=acct.currency,
         ledger_account_id=acct.ledger_account_id,
         last_error=acct.last_error,
+        retry_allowed=acct.status == "failed" or _is_stale_pending(acct),
         created_at=acct.created_at,
         updated_at=acct.updated_at,
     )
@@ -48,13 +67,17 @@ def provision_collection_account(
 ) -> tuple[SalaryAccountResponse, bool]:
     """Provision a Paystack virtual account in two lock-free transactions (AD-2, AD-9).
 
+    Used by the API and by the job queued on KYC approval. A `pending` account is taken over
+    once it is stale: the Paystack adapter reads back an assigned account before assigning one,
+    so the new attempt cannot open a second account.
+
     Returns (SalaryAccountResponse, created) where created=True maps to HTTP 201 and
     created=False maps to HTTP 200 when an active account already exists.
     """
     with session_factory() as session:
-        if payment_provider.provider_name == SIMULATOR_PROVIDER:
-            # Serialize provisioning before there is a collection-account row to lock.
-            session.execute(select(User.id).where(User.id == user.id).with_for_update()).one()
+        # Serialize provisioning before there is a collection-account row to lock: the queued
+        # job and the user's own request can arrive together.
+        session.execute(select(User.id).where(User.id == user.id).with_for_update()).one()
 
         kyc_service.assert_kyc_approved(
             session,
@@ -68,7 +91,11 @@ def provision_collection_account(
 
         if existing is not None and existing.status == "active":
             return _to_response(existing), False
-        if existing is not None and existing.status == "pending":
+        if (
+            existing is not None
+            and existing.status == "pending"
+            and not _is_stale_pending(existing)
+        ):
             if existing.last_error:
                 raise ConflictError(
                     code="PROVISIONING_OUTCOME_UNKNOWN",
@@ -92,6 +119,8 @@ def provision_collection_account(
             existing.provider = payment_provider.provider_name
             existing.status = "pending"
             existing.last_error = None
+            # Restarts the staleness clock even when no other column changes.
+            existing.updated_at = func.now()
             session.commit()
             account_id = existing.id
         else:
@@ -184,6 +213,9 @@ def provision_collection_account(
                 code="COLLECTION_ACCOUNT_NOT_FOUND",
                 message="Collection account record not found.",
             )
+        if acct_row.status == "active":
+            # A slower, superseded attempt: the account is already recorded.
+            return _to_response(acct_row), False
         acct_row.provider = result.provider
         acct_row.provider_customer_id = result.provider_customer_id
         acct_row.provider_account_id = result.provider_account_id

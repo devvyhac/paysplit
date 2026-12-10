@@ -223,7 +223,10 @@ class PaystackPaymentAdapter:
     def _unconfirmed_account() -> PaymentProviderError:
         return PaymentProviderError(
             code="PROVISIONING_OUTCOME_UNKNOWN",
-            message="Could not confirm the Paystack account. Contact support before retrying.",
+            message=(
+                "Could not confirm the Paystack account yet. Try again in about 10 minutes, "
+                "and contact support if it keeps failing."
+            ),
         )
 
     def _dva_bank(self) -> str:

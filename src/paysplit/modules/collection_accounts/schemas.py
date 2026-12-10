@@ -28,5 +28,7 @@ class SalaryAccountResponse(BaseResponse):
     currency: str
     ledger_account_id: uuid.UUID
     last_error: str | None = None
+    # POST /salary-account will try again: the last attempt failed or was abandoned.
+    retry_allowed: bool = False
     created_at: datetime
     updated_at: datetime

@@ -35,8 +35,8 @@ verification through Didit, and transactional email through Brevo.
 ## How it works
 
 1. A user registers, verifies their email and completes KYC (BVN or NIN).
-2. The user provisions a **salary account**, a dedicated virtual account (NUBAN) backed by a
-   ledger account.
+2. KYC approval opens a **salary account**, a dedicated virtual account (NUBAN) backed by a
+   ledger account (see [Salary account setup](#salary-account-setup)).
 3. Salary arrives at that account. A Paystack webhook (or the admin simulator in development)
    credits the ledger.
 4. The user defines **split rules**, each with a priority, a destination (a wallet or a
@@ -213,7 +213,7 @@ With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
 `PAYOUT_FUNDING_MODE=simulator`) you can exercise the whole flow without moving real money:
 
 1. Register and verify the email address.
-2. Start KYC and provision the salary account.
+2. Start KYC. Approval opens the salary account (`POST /api/v1/salary-account` also does).
 3. Create a wallet and a beneficiary. With these defaults the payment simulator accepts any
    10-digit account number for the banks it lists. `PAYMENT_PROVIDER=paystack` with a test key
    outside production does the same without a live lookup, because test keys allow only a few
@@ -224,6 +224,19 @@ With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
 6. Preview and run the split (`POST /api/v1/splits/preview`, then `/run-now`).
 
 There is no admin signup. See [Admin accounts](#admin-accounts).
+
+## Salary account setup
+
+A verification that becomes `approved` queues a `provision_salary_account` job, so the worker
+opens the account without a request from the user. A failed attempt is retried with a growing
+delay, up to `WORKER_MAX_ATTEMPTS`. `POST /api/v1/salary-account` does the same on demand and
+stays the way to set up an account for a user approved before the job existed.
+
+`GET /api/v1/salary-account` returns `retry_allowed: true` when a new `POST` will try again: the
+last attempt `failed`, or the account has been `pending` for 10 minutes. A retry cannot open a
+second Paystack account, because the adapter reads back an assigned account before assigning
+one. A `pending` account whose number already belongs to another user is not retried; it needs
+support.
 
 ## One run per salary payment
 

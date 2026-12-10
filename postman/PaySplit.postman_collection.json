@@ -772,7 +772,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"status 201\", () => pm.response.to.have.status(201));"
+                  "// 200 when the job queued on KYC approval opened the account first.",
+                  "pm.test(\"status 200 or 201\", () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));"
                 ]
               }
             }
