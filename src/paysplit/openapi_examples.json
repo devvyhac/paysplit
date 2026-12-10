@@ -1,0 +1,2166 @@
+{
+ "DELETE /api/v1/beneficiaries/{beneficiary_id}": {
+  "status": "200",
+  "response": {
+   "id": "15d82a96-0e2d-40d7-a24f-bfc480f544f1",
+   "name": "Spare payee",
+   "category": "family",
+   "bank_code": "044",
+   "bank_name": "Access Bank",
+   "account_number_masked": "******1111",
+   "account_last4": "1111",
+   "account_name": "Simulated Account 1111",
+   "total_sent_kobo": 0,
+   "narration": null,
+   "existing_rule": null,
+   "removed_at": "2026-12-10T10:37:35.271481+01:00",
+   "created_at": "2026-12-10T10:37:35.203610+01:00",
+   "updated_at": "2026-12-10T10:37:35.268848+01:00"
+  }
+ },
+ "DELETE /api/v1/rules/{rule_id}": {
+  "status": "200",
+  "response": {
+   "id": "9b9561ae-a253-4858-8906-325c649762c9",
+   "name": "Spare",
+   "destination_type": "wallet",
+   "wallet_id": "2321adfe-64df-4f4d-afae-e3cf72004850",
+   "beneficiary_id": null,
+   "method": "fixed",
+   "value": 100,
+   "priority": 9,
+   "status": "deleted",
+   "deleted_at": "2026-12-10T09:37:35.325252Z",
+   "created_at": "2026-12-10T10:37:35.311914+01:00",
+   "updated_at": "2026-12-10T10:37:35.322147+01:00"
+  }
+ },
+ "DELETE /api/v1/wallets/{wallet_id}": {
+  "status": "200",
+  "response": {
+   "id": "2321adfe-64df-4f4d-afae-e3cf72004850",
+   "name": "Spare",
+   "category": "other",
+   "description": null,
+   "target_amount_kobo": 100000000,
+   "balance_kobo": 0,
+   "total_allocated_kobo": 0,
+   "total_moved_back_kobo": 0,
+   "currency": "NGN",
+   "ledger_account_id": "38e8290d-bdec-49c2-9884-762ed67afd31",
+   "existing_rule": null,
+   "archived_at": "2026-12-10T10:37:35.339388+01:00",
+   "created_at": "2026-12-10T10:37:35.101165+01:00",
+   "updated_at": "2026-12-10T10:37:35.334498+01:00"
+  }
+ },
+ "GET /api/v1/admin/audit-logs": {
+  "status": "200",
+  "response": {
+   "items": [
+    {
+     "id": "2427cdf4-3363-416d-96b9-2ef9eef40baa",
+     "created_at": "2026-12-10T10:37:37.768606+01:00",
+     "actor_user_id": "5f839a30-0435-44c8-afd5-36dae13a0cea",
+     "actor_role": "admin",
+     "action": "simulator.pay_in_replayed",
+     "target_type": "simulated_pay_in",
+     "target_id": "sim-263dc328b7a949e79c762cb315ec1bd6",
+     "ip_address_masked": null,
+     "request_id": "2e3ad96f-ebde-406a-8b52-6e191b96bcc9",
+     "metadata": {
+      "duplicate": true
+     }
+    },
+    {
+     "id": "2a073872-730d-40ba-ada9-913806a66d00",
+     "created_at": "2026-12-10T10:37:37.754038+01:00",
+     "actor_user_id": "5f839a30-0435-44c8-afd5-36dae13a0cea",
+     "actor_role": "admin",
+     "action": "admin.pay_ins_listed",
+     "target_type": "user",
+     "target_id": null,
+     "ip_address_masked": "127.0.0.0/24",
+     "request_id": "d1c3fff8-8cc9-46c8-851e-cb47c46f529e",
+     "metadata": {
+      "user_ids": [
+       "bc155293-437c-4ebc-ae6f-4038b20190a6",
+       "bf30953a-89fc-46ab-9864-a72cd84a54c0"
+      ]
+     }
+    }
+   ],
+   "next_cursor": "MjAyNi0xMi0xMFQxMDozNzozNi43ODM3ODQrMDE6MDB8M2I4Y2QxN2MtMGNhNC00MzcxLTk5ZDAtNTQ3MmYzNTNiOGY4"
+  }
+ },
+ "GET /api/v1/admin/overview": {
+  "status": "200",
+  "response": {
+   "customers": 2,
+   "customers_by_kyc_status": {
+    "approved": 2
+   },
+   "salary_payments": [
+    {
+     "funding_provenance": "simulated",
+     "status": "credited",
+     "count": 4,
+     "amount_kobo": 40000000
+    }
+   ],
+   "split_executions_by_status": {
+    "pending": 1,
+    "successful": 5
+   },
+   "transfers_by_status": {
+    "pending": 1,
+    "success": 5
+   }
+  }
+ },
+ "GET /api/v1/admin/ping": {
+  "status": "200",
+  "response": {
+   "message": "admin ok"
+  }
+ },
+ "GET /api/v1/admin/reconciliation": {
+  "status": "200",
+  "response": {
+   "date_from": "2026-11-10",
+   "date_to": "2026-12-10",
+   "generated_at": "2026-12-10T09:37:37.745284Z",
+   "provider": "simulator",
+   "pay_in_check": {
+    "status": "not_applicable",
+    "error_code": null
+   },
+   "transfer_check": {
+    "status": "not_applicable",
+    "error_code": null
+   },
+   "ledger_mismatches": [],
+   "pay_in_issues": [],
+   "transfer_issues": [],
+   "excluded": {
+    "test_pay_ins": 0,
+    "simulator_records": 10,
+    "mock_transfers": 0,
+    "other_environment_transfers": 0,
+    "foreign_provider_transfers": 0
+   },
+   "issue_count": 0
+  }
+ },
+ "GET /api/v1/admin/salary-payments": {
+  "status": "200",
+  "response": {
+   "items": [
+    {
+     "id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+     "user_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+     "email_masked": "c***@example.com",
+     "amount_kobo": 10000000,
+     "currency": "NGN",
+     "status": "credited",
+     "funding_provenance": "simulated",
+     "provider": "simulator",
+     "provider_reference": "sim-38b1dc3f06f24568b2b6bf978029411b",
+     "account_number_masked": "******8650",
+     "split_execution_id": "d34d1b2f-ec57-44c5-a5fb-ff2c38dbb050",
+     "split_status": "successful",
+     "paid_at": "2026-12-10T10:37:36.789391+01:00",
+     "created_at": "2026-12-10T10:37:36.783784+01:00"
+    },
+    {
+     "id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+     "user_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+     "email_masked": "c***@example.com",
+     "amount_kobo": 10000000,
+     "currency": "NGN",
+     "status": "credited",
+     "funding_provenance": "simulated",
+     "provider": "simulator",
+     "provider_reference": "sim-263dc328b7a949e79c762cb315ec1bd6",
+     "account_number_masked": "******8650",
+     "split_execution_id": "f3c8cbf3-2331-4b77-96f6-bd4d3631e81a",
+     "split_status": "successful",
+     "paid_at": "2026-12-10T10:37:36.100442+01:00",
+     "created_at": "2026-12-10T10:37:36.094499+01:00"
+    }
+   ],
+   "next_cursor": null
+  }
+ },
+ "GET /api/v1/admin/simulated-pay-ins": {
+  "status": "200",
+  "response": {
+   "total": 4,
+   "limit": 20,
+   "offset": 0,
+   "items": [
+    {
+     "reference": "sim-38b1dc3f06f24568b2b6bf978029411b",
+     "customer_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+     "admin_id": "5f839a30-0435-44c8-afd5-36dae13a0cea",
+     "account_number_masked": "******8650",
+     "amount_kobo": 10000000,
+     "status": "credited",
+     "scheduled_at": "2026-12-10T10:37:36.789257+01:00",
+     "credited_at": "2026-12-10T10:37:36.789391+01:00",
+     "failure_code": null,
+     "duplicate": false,
+     "split_status": "successful"
+    },
+    {
+     "reference": "sim-263dc328b7a949e79c762cb315ec1bd6",
+     "customer_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+     "admin_id": "5f839a30-0435-44c8-afd5-36dae13a0cea",
+     "account_number_masked": "******8650",
+     "amount_kobo": 10000000,
+     "status": "credited",
+     "scheduled_at": "2026-12-10T10:37:36.100313+01:00",
+     "credited_at": "2026-12-10T10:37:36.100442+01:00",
+     "failure_code": null,
+     "duplicate": false,
+     "split_status": "successful"
+    }
+   ]
+  }
+ },
+ "GET /api/v1/admin/simulated-pay-ins/customers": {
+  "status": "200",
+  "response": [
+   {
+    "id": "bc155293-437c-4ebc-ae6f-4038b20190a6",
+    "email_masked": "c***@example.com",
+    "first_name": "S***",
+    "last_name": "P***",
+    "account_number_masked": "******7795",
+    "account_name": "S*** P***",
+    "bank_name": "PaySplit Simulation",
+    "currency": "NGN"
+   },
+   {
+    "id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+    "email_masked": "c***@example.com",
+    "first_name": "S***",
+    "last_name": "P***",
+    "account_number_masked": "******8650",
+    "account_name": "S*** P***",
+    "bank_name": "PaySplit Simulation",
+    "currency": "NGN"
+   }
+  ]
+ },
+ "GET /api/v1/admin/simulated-pay-ins/customers/{customer_id}": {
+  "status": "200",
+  "response": {
+   "id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+   "email_masked": "c***@example.com",
+   "first_name": "S***",
+   "last_name": "P***",
+   "account_number_masked": "******8650",
+   "account_name": "S*** P***",
+   "bank_name": "PaySplit Simulation",
+   "currency": "NGN",
+   "rules": []
+  }
+ },
+ "GET /api/v1/admin/simulated-pay-ins/{reference}": {
+  "status": "200",
+  "response": {
+   "reference": "sim-38b1dc3f06f24568b2b6bf978029411b",
+   "customer_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+   "admin_id": "5f839a30-0435-44c8-afd5-36dae13a0cea",
+   "account_number_masked": "******8650",
+   "amount_kobo": 10000000,
+   "status": "credited",
+   "scheduled_at": "2026-12-10T10:37:36.789257+01:00",
+   "credited_at": "2026-12-10T10:37:36.789391+01:00",
+   "failure_code": null,
+   "duplicate": false,
+   "split_status": "successful",
+   "salary_payment_id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+   "split": {
+    "source": "salary",
+    "salary_payment_id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+    "currency": "NGN",
+    "base_amount_kobo": 10000000,
+    "available_amount_kobo": 10000000,
+    "remaining_kobo": 6500000,
+    "payment_count": 1,
+    "salary_balance_kobo": 13000000,
+    "execution": {
+     "id": "d34d1b2f-ec57-44c5-a5fb-ff2c38dbb050",
+     "trigger": "automatic",
+     "status": "successful",
+     "started_at": "2026-12-10T10:37:37.105256+01:00",
+     "completed_at": "2026-12-10T10:37:37.172719+01:00",
+     "funding_provenance": "simulated"
+    },
+    "items": [
+     {
+      "ordinal": 1,
+      "rule_id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+      "rule_name": "Savings 20 percent",
+      "method": "percentage",
+      "rule_value": 2000,
+      "destination_type": "wallet",
+      "destination_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+      "requested_kobo": 2000000,
+      "available_before_kobo": 10000000,
+      "allocated_kobo": 2000000,
+      "status": "success",
+      "reason": null,
+      "retryable": false,
+      "transaction_id": "allocation-0bf709ea-e685-422e-8567-d20614e355bb",
+      "receipt_available": true,
+      "destination_name": "Rainy day",
+      "destination_detail": "emergency",
+      "destination_balance_kobo": 4000000,
+      "destination_balance_after_kobo": 4000000
+     },
+     {
+      "ordinal": 2,
+      "rule_id": "7c487239-36c8-4526-8861-7c47f0da640c",
+      "rule_name": "Family support",
+      "method": "fixed",
+      "rule_value": 1500000,
+      "destination_type": "beneficiary",
+      "destination_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+      "requested_kobo": 1500000,
+      "available_before_kobo": 8000000,
+      "allocated_kobo": 1500000,
+      "status": "success",
+      "reason": null,
+      "retryable": false,
+      "transaction_id": "transfer-335f6920-c3bb-410e-8638-74d9124e4f9b",
+      "receipt_available": true,
+      "destination_name": "S*** p***",
+      "destination_detail": "Access Bank \u2022\u2022\u2022\u20220000",
+      "destination_balance_kobo": null,
+      "destination_balance_after_kobo": null
+     }
+    ]
+   }
+  }
+ },
+ "GET /api/v1/admin/users": {
+  "status": "200",
+  "response": {
+   "items": [
+    {
+     "id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+     "email_masked": "c***@example.com",
+     "first_name": "S***",
+     "last_name": "P***",
+     "role": "user",
+     "status": "active",
+     "email_verified": true,
+     "country": "NG",
+     "phone_masked": "**********0000",
+     "kyc_status": "approved",
+     "kyc_tier": "verified",
+     "id_type": "nin",
+     "identifier_masked": "*******0000",
+     "salary_account": {
+      "status": "active",
+      "bank_name": "PaySplit Simulation",
+      "account_number_masked": "******8650"
+     },
+     "pay_in_eligible": true,
+     "pay_in_ineligible_reason": null,
+     "created_at": "2026-12-10T10:37:33.692395+01:00"
+    },
+    {
+     "id": "bc155293-437c-4ebc-ae6f-4038b20190a6",
+     "email_masked": "c***@example.com",
+     "first_name": "S***",
+     "last_name": "P***",
+     "role": "user",
+     "status": "active",
+     "email_verified": true,
+     "country": "NG",
+     "phone_masked": "**********0000",
+     "kyc_status": "approved",
+     "kyc_tier": "verified",
+     "id_type": "nin",
+     "identifier_masked": "*******0000",
+     "salary_account": {
+      "status": "active",
+      "bank_name": "PaySplit Simulation",
+      "account_number_masked": "******7795"
+     },
+     "pay_in_eligible": true,
+     "pay_in_ineligible_reason": null,
+     "created_at": "2026-12-10T10:37:21.914441+01:00"
+    }
+   ],
+   "next_cursor": null
+  }
+ },
+ "GET /api/v1/admin/users/{user_id}": {
+  "status": "200",
+  "response": {
+   "id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+   "email_masked": "c***@example.com",
+   "first_name": "S***",
+   "last_name": "P***",
+   "role": "user",
+   "status": "active",
+   "email_verified": true,
+   "country": "NG",
+   "phone_masked": "**********0000",
+   "kyc_status": "approved",
+   "kyc_tier": "verified",
+   "id_type": "nin",
+   "identifier_masked": "*******0000",
+   "salary_account": {
+    "status": "active",
+    "bank_name": "PaySplit Simulation",
+    "account_number_masked": "******8650",
+    "provider": "simulator",
+    "account_name_masked": "S*** P***",
+    "balance_kobo": 9300000
+   },
+   "pay_in_eligible": true,
+   "pay_in_ineligible_reason": null,
+   "created_at": "2026-12-10T10:37:33.692395+01:00",
+   "expected_salary_day": 25,
+   "wallets": [
+    {
+     "id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "name": "Rainy day",
+     "category": "emergency",
+     "currency": "NGN",
+     "balance_kobo": 6200000,
+     "archived_at": null,
+     "created_at": "2026-12-10T10:37:35.091745+01:00"
+    },
+    {
+     "id": "2321adfe-64df-4f4d-afae-e3cf72004850",
+     "name": "Spare",
+     "category": "other",
+     "currency": "NGN",
+     "balance_kobo": 0,
+     "archived_at": "2026-12-10T10:37:35.339388+01:00",
+     "created_at": "2026-12-10T10:37:35.101165+01:00"
+    }
+   ],
+   "beneficiaries": [
+    {
+     "id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "name_masked": "S*** p***",
+     "category": "family",
+     "bank_name": "Access Bank",
+     "account_name_masked": "S*** A*** 0***",
+     "account_number_masked": "******0000",
+     "removed_at": null,
+     "created_at": "2026-12-10T10:37:35.181061+01:00"
+    },
+    {
+     "id": "15d82a96-0e2d-40d7-a24f-bfc480f544f1",
+     "name_masked": "S*** p***",
+     "category": "family",
+     "bank_name": "Access Bank",
+     "account_name_masked": "S*** A*** 1***",
+     "account_number_masked": "******1111",
+     "removed_at": "2026-12-10T10:37:35.271481+01:00",
+     "created_at": "2026-12-10T10:37:35.203610+01:00"
+    }
+   ],
+   "rules": [
+    {
+     "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+     "name": "Savings 20 percent",
+     "destination_type": "wallet",
+     "destination_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "destination_name": "Rainy day",
+     "method": "percentage",
+     "value": "2000",
+     "priority": 1,
+     "status": "active",
+     "created_at": "2026-12-10T10:37:35.289555+01:00"
+    },
+    {
+     "id": "7c487239-36c8-4526-8861-7c47f0da640c",
+     "name": "Family support",
+     "destination_type": "beneficiary",
+     "destination_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "destination_name": "S*** p***",
+     "method": "fixed",
+     "value": "1500000",
+     "priority": 2,
+     "status": "active",
+     "created_at": "2026-12-10T10:37:35.300532+01:00"
+    }
+   ],
+   "salary_payments": {
+    "total": 2,
+    "items": [
+     {
+      "id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+      "user_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+      "email_masked": "c***@example.com",
+      "amount_kobo": 10000000,
+      "currency": "NGN",
+      "status": "credited",
+      "funding_provenance": "simulated",
+      "provider": "simulator",
+      "provider_reference": "sim-38b1dc3f06f24568b2b6bf978029411b",
+      "account_number_masked": "******8650",
+      "split_execution_id": "d34d1b2f-ec57-44c5-a5fb-ff2c38dbb050",
+      "split_status": "successful",
+      "paid_at": "2026-12-10T10:37:36.789391+01:00",
+      "created_at": "2026-12-10T10:37:36.783784+01:00"
+     },
+     {
+      "id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+      "user_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+      "email_masked": "c***@example.com",
+      "amount_kobo": 10000000,
+      "currency": "NGN",
+      "status": "credited",
+      "funding_provenance": "simulated",
+      "provider": "simulator",
+      "provider_reference": "sim-263dc328b7a949e79c762cb315ec1bd6",
+      "account_number_masked": "******8650",
+      "split_execution_id": "f3c8cbf3-2331-4b77-96f6-bd4d3631e81a",
+      "split_status": "successful",
+      "paid_at": "2026-12-10T10:37:36.100442+01:00",
+      "created_at": "2026-12-10T10:37:36.094499+01:00"
+     }
+    ]
+   },
+   "split_executions": {
+    "total": 3,
+    "limit": 20,
+    "offset": 0,
+    "items": [
+     {
+      "id": "ee4f44e5-3c65-42a1-b9fd-c24aafdbaa1c",
+      "source": "balance",
+      "salary_payment_id": null,
+      "trigger": "manual",
+      "status": "pending",
+      "funding_provenance": "simulated",
+      "currency": "NGN",
+      "base_amount_kobo": 13500000,
+      "available_amount_kobo": 13500000,
+      "remaining_kobo": 9300000,
+      "started_at": "2026-12-10T10:37:37.448668+01:00",
+      "completed_at": "2026-12-10T10:37:37.438956+01:00",
+      "items": [
+       {
+        "rule_id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+        "rule_name": "Savings 20 percent",
+        "method": "percentage",
+        "rule_value": 2000,
+        "destination_type": "wallet",
+        "destination_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+        "destination_name": "Rainy day",
+        "destination_detail": "emergency",
+        "requested_kobo": 2700000,
+        "allocated_kobo": 2700000,
+        "status": "success",
+        "reason": null
+       },
+       {
+        "rule_id": "7c487239-36c8-4526-8861-7c47f0da640c",
+        "rule_name": "Family support",
+        "method": "fixed",
+        "rule_value": 1500000,
+        "destination_type": "beneficiary",
+        "destination_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+        "destination_name": "S*** p***",
+        "destination_detail": "Access Bank \u2022\u2022\u2022\u20220000",
+        "requested_kobo": 1500000,
+        "allocated_kobo": 1500000,
+        "status": "pending",
+        "reason": null
+       }
+      ]
+     },
+     {
+      "id": "d34d1b2f-ec57-44c5-a5fb-ff2c38dbb050",
+      "source": "salary",
+      "salary_payment_id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+      "trigger": "automatic",
+      "status": "successful",
+      "funding_provenance": "simulated",
+      "currency": "NGN",
+      "base_amount_kobo": 10000000,
+      "available_amount_kobo": 10000000,
+      "remaining_kobo": 6500000,
+      "started_at": "2026-12-10T10:37:37.105256+01:00",
+      "completed_at": "2026-12-10T10:37:37.172719+01:00",
+      "items": [
+       {
+        "rule_id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+        "rule_name": "Savings 20 percent",
+        "method": "percentage",
+        "rule_value": 2000,
+        "destination_type": "wallet",
+        "destination_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+        "destination_name": "Rainy day",
+        "destination_detail": "emergency",
+        "requested_kobo": 2000000,
+        "allocated_kobo": 2000000,
+        "status": "success",
+        "reason": null
+       },
+       {
+        "rule_id": "7c487239-36c8-4526-8861-7c47f0da640c",
+        "rule_name": "Family support",
+        "method": "fixed",
+        "rule_value": 1500000,
+        "destination_type": "beneficiary",
+        "destination_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+        "destination_name": "S*** p***",
+        "destination_detail": "Access Bank \u2022\u2022\u2022\u20220000",
+        "requested_kobo": 1500000,
+        "allocated_kobo": 1500000,
+        "status": "success",
+        "reason": null
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "GET /api/v1/auth/me": {
+  "status": "200",
+  "response": {
+   "id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+   "email": "customer@example.com",
+   "first_name": "Test",
+   "last_name": "Placeholder",
+   "role": "user",
+   "email_verified": true
+  }
+ },
+ "GET /api/v1/balances": {
+  "status": "200",
+  "response": {
+   "currency": "NGN",
+   "salary_account": {
+    "status": "active",
+    "bank_name": "PaySplit Simulation",
+    "account_number_masked": "******8650"
+   },
+   "remaining_salary_kobo": 9300000,
+   "wallets": [
+    {
+     "id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "name": "Rainy day",
+     "category": "emergency",
+     "balance_kobo": 6200000
+    }
+   ],
+   "total_wallet_balance_kobo": 6200000,
+   "pending_payouts_kobo": 1500000
+  }
+ },
+ "GET /api/v1/banks": {
+  "status": "200",
+  "response": {
+   "banks": [
+    {
+     "name": "Access Bank",
+     "code": "044",
+     "slug": "access-bank",
+     "currency": "NGN",
+     "active": true
+    },
+    {
+     "name": "First Bank of Nigeria",
+     "code": "011",
+     "slug": "first-bank-of-nigeria",
+     "currency": "NGN",
+     "active": true
+    }
+   ]
+  }
+ },
+ "GET /api/v1/beneficiaries": {
+  "status": "200",
+  "response": {
+   "items": [
+    {
+     "id": "15d82a96-0e2d-40d7-a24f-bfc480f544f1",
+     "name": "Spare payee",
+     "category": "family",
+     "bank_code": "044",
+     "bank_name": "Access Bank",
+     "account_number_masked": "******1111",
+     "account_last4": "1111",
+     "account_name": "Simulated Account 1111",
+     "total_sent_kobo": 0,
+     "narration": null,
+     "existing_rule": null,
+     "removed_at": null,
+     "created_at": "2026-12-10T10:37:35.203610+01:00",
+     "updated_at": "2026-12-10T10:37:35.203610+01:00"
+    },
+    {
+     "id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "name": "Sample payee",
+     "category": "family",
+     "bank_code": "044",
+     "bank_name": "Access Bank",
+     "account_number_masked": "******0000",
+     "account_last4": "0000",
+     "account_name": "Simulated Account 0000",
+     "total_sent_kobo": 0,
+     "narration": null,
+     "existing_rule": null,
+     "removed_at": null,
+     "created_at": "2026-12-10T10:37:35.181061+01:00",
+     "updated_at": "2026-12-10T10:37:35.181061+01:00"
+    }
+   ],
+   "next_cursor": null
+  }
+ },
+ "GET /api/v1/beneficiaries/{beneficiary_id}": {
+  "status": "200",
+  "response": {
+   "id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+   "name": "Sample payee",
+   "category": "family",
+   "bank_code": "044",
+   "bank_name": "Access Bank",
+   "account_number_masked": "******0000",
+   "account_last4": "0000",
+   "account_name": "Simulated Account 0000",
+   "total_sent_kobo": 0,
+   "narration": null,
+   "existing_rule": null,
+   "removed_at": null,
+   "created_at": "2026-12-10T10:37:35.181061+01:00",
+   "updated_at": "2026-12-10T10:37:35.181061+01:00"
+  }
+ },
+ "GET /api/v1/dashboard": {
+  "status": "200",
+  "response": {
+   "currency": "NGN",
+   "salary_received_kobo": 20000000,
+   "allocated_kobo": 9700000,
+   "wallet_allocated_kobo": 6700000,
+   "beneficiary_paid_kobo": 3000000,
+   "pending_payouts_kobo": 1500000,
+   "wallet_returned_kobo": 500000,
+   "remaining_salary_kobo": 9300000,
+   "total_wallet_balance_kobo": 6200000,
+   "wallets": [
+    {
+     "id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "name": "Rainy day",
+     "category": "emergency",
+     "balance_kobo": 6200000
+    }
+   ],
+   "expected_salary_day": 25,
+   "next_expected_salary_date": "2026-12-25",
+   "salary_awaited_since": null,
+   "salary_account": {
+    "status": "active",
+    "account_number": "9015628650",
+    "bank_name": "PaySplit Simulation",
+    "account_name": "Sample Placeholder",
+    "retry_allowed": false
+   },
+   "run_now": {
+    "available": true,
+    "source": "balance",
+    "amount_kobo": 9300000,
+    "blockers": []
+   },
+   "prompts": [],
+   "recent_splits": [
+    {
+     "id": "ee4f44e5-3c65-42a1-b9fd-c24aafdbaa1c",
+     "source": "balance",
+     "salary_payment_id": null,
+     "trigger": "manual",
+     "status": "pending",
+     "currency": "NGN",
+     "base_amount_kobo": 13500000,
+     "available_amount_kobo": 13500000,
+     "remaining_kobo": 9300000,
+     "wallet_allocated_kobo": 2700000,
+     "beneficiary_paid_kobo": 0,
+     "beneficiary_pending_kobo": 1500000,
+     "started_at": "2026-12-10T10:37:37.448668+01:00",
+     "completed_at": "2026-12-10T10:37:37.438956+01:00"
+    },
+    {
+     "id": "d34d1b2f-ec57-44c5-a5fb-ff2c38dbb050",
+     "source": "salary",
+     "salary_payment_id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+     "trigger": "automatic",
+     "status": "successful",
+     "currency": "NGN",
+     "base_amount_kobo": 10000000,
+     "available_amount_kobo": 10000000,
+     "remaining_kobo": 6500000,
+     "wallet_allocated_kobo": 2000000,
+     "beneficiary_paid_kobo": 1500000,
+     "beneficiary_pending_kobo": 0,
+     "started_at": "2026-12-10T10:37:37.105256+01:00",
+     "completed_at": "2026-12-10T10:37:37.172719+01:00"
+    }
+   ],
+   "recent_transactions": [
+    {
+     "id": "allocation-0782b7d3-fbdb-4fa5-af8b-d9059a79d06b",
+     "type": "wallet_allocation",
+     "reference": "wallet_alloc:0782b7d3-fbdb-4fa5-af8b-d9059a79d06b",
+     "description": "Allocation to Rainy day",
+     "source": "Salary account",
+     "destination": "Rainy day",
+     "status": "success",
+     "amount_kobo": 2700000,
+     "currency": "NGN",
+     "occurred_at": "2026-12-10T10:37:37.438956+01:00",
+     "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "beneficiary_id": null,
+     "receipt_available": true
+    },
+    {
+     "id": "transfer-fbaa8ba9-8d02-456e-adc1-20b949674238",
+     "type": "beneficiary_transfer",
+     "reference": "ps_28a7f5d646514b67baacf4fbc8bd2491",
+     "description": "Transfer to Sample payee",
+     "source": "Salary account",
+     "destination": "Sample payee",
+     "status": "pending",
+     "amount_kobo": 1500000,
+     "currency": "NGN",
+     "occurred_at": "2026-12-10T10:37:37.438956+01:00",
+     "wallet_id": null,
+     "beneficiary_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "receipt_available": false
+    }
+   ]
+  }
+ },
+ "GET /api/v1/kyc/status": {
+  "status": "200",
+  "response": {
+   "verification_id": null,
+   "provider": null,
+   "id_type": null,
+   "identifier_masked": null,
+   "identifier_last4": null,
+   "overall_status": "not_started",
+   "identity_status": "not_started",
+   "liveness_status": "not_started",
+   "tier": "unverified",
+   "next_action": "start_kyc",
+   "failure_reason": null
+  }
+ },
+ "GET /api/v1/me": {
+  "status": "200",
+  "response": {
+   "id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+   "email": "customer@example.com",
+   "first_name": "Test",
+   "last_name": "Placeholder",
+   "role": "user",
+   "status": "active",
+   "email_verified_at": "2026-12-10T10:37:34.038775+01:00",
+   "created_at": "2026-12-10T10:37:33.692395+01:00",
+   "profile": null
+  }
+ },
+ "GET /api/v1/me/export": {
+  "status": "200",
+  "response": {
+   "generated_at": "2026-12-10T09:37:37.657640Z",
+   "profile": {
+    "id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+    "email": "customer@example.com",
+    "first_name": "Sample",
+    "last_name": "Placeholder",
+    "role": "user",
+    "status": "active",
+    "email_verified_at": "2026-12-10T10:37:34.038775+01:00",
+    "created_at": "2026-12-10T10:37:33.692395+01:00",
+    "country": "NG",
+    "phone": "+2348000000000",
+    "expected_salary_day": 25
+   },
+   "accounts": [
+    {
+     "id": "f9e55b68-a0ae-4a6d-9665-b9433ba633c6",
+     "type": "salary",
+     "bank_name": "PaySplit Simulation",
+     "account_name": "Sample Placeholder",
+     "account_number_masked": "******8650",
+     "status": "active",
+     "currency": "NGN",
+     "balance_kobo": 9300000,
+     "created_at": "2026-12-10T10:37:35.060048+01:00"
+    }
+   ],
+   "destinations": {
+    "wallets": [
+     {
+      "id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+      "name": "Rainy day",
+      "category": "emergency",
+      "description": null,
+      "target_amount_kobo": 100000000,
+      "balance_kobo": 6200000,
+      "currency": "NGN",
+      "archived_at": null,
+      "created_at": "2026-12-10T10:37:35.091745+01:00"
+     },
+     {
+      "id": "2321adfe-64df-4f4d-afae-e3cf72004850",
+      "name": "Spare",
+      "category": "other",
+      "description": null,
+      "target_amount_kobo": 100000000,
+      "balance_kobo": 0,
+      "currency": "NGN",
+      "archived_at": "2026-12-10T10:37:35.339388+01:00",
+      "created_at": "2026-12-10T10:37:35.101165+01:00"
+     }
+    ],
+    "beneficiaries": [
+     {
+      "id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+      "name": "Sample payee",
+      "category": "family",
+      "bank_code": "044",
+      "bank_name": "Access Bank",
+      "account_number_masked": "******0000",
+      "account_name": "Simulated Account 0000",
+      "narration": "Monthly support",
+      "removed_at": null,
+      "created_at": "2026-12-10T10:37:35.181061+01:00"
+     },
+     {
+      "id": "15d82a96-0e2d-40d7-a24f-bfc480f544f1",
+      "name": "Spare payee",
+      "category": "family",
+      "bank_code": "044",
+      "bank_name": "Access Bank",
+      "account_number_masked": "******1111",
+      "account_name": "Simulated Account 1111",
+      "narration": null,
+      "removed_at": "2026-12-10T10:37:35.271481+01:00",
+      "created_at": "2026-12-10T10:37:35.203610+01:00"
+     }
+    ]
+   },
+   "rules": [
+    {
+     "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+     "name": "Savings 20 percent",
+     "destination_type": "wallet",
+     "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "beneficiary_id": null,
+     "method": "percentage",
+     "value": 2000,
+     "priority": 1,
+     "status": "active",
+     "deleted_at": null,
+     "created_at": "2026-12-10T10:37:35.289555+01:00"
+    },
+    {
+     "id": "7c487239-36c8-4526-8861-7c47f0da640c",
+     "name": "Family support",
+     "destination_type": "beneficiary",
+     "wallet_id": null,
+     "beneficiary_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "method": "fixed",
+     "value": 1500000,
+     "priority": 2,
+     "status": "active",
+     "deleted_at": null,
+     "created_at": "2026-12-10T10:37:35.300532+01:00"
+    }
+   ],
+   "transactions": [
+    {
+     "id": "salary-0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+     "type": "salary_received",
+     "reference": "sim-263dc328b7a949e79c762cb315ec1bd6",
+     "description": "Salary received",
+     "source": "Employer payment",
+     "destination": "Salary account",
+     "status": "success",
+     "amount_kobo": 10000000,
+     "currency": "NGN",
+     "occurred_at": "2026-12-10T10:37:36.100442+01:00",
+     "wallet_id": null,
+     "beneficiary_id": null
+    },
+    {
+     "id": "allocation-41ecd69f-4acc-4b83-b36e-22d315cfc28e",
+     "type": "wallet_allocation",
+     "reference": "wallet_alloc:41ecd69f-4acc-4b83-b36e-22d315cfc28e",
+     "description": "Allocation to Rainy day",
+     "source": "Salary account",
+     "destination": "Rainy day",
+     "status": "success",
+     "amount_kobo": 2000000,
+     "currency": "NGN",
+     "occurred_at": "2026-12-10T10:37:36.738414+01:00",
+     "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "beneficiary_id": null
+    }
+   ]
+  }
+ },
+ "GET /api/v1/notifications": {
+  "status": "200",
+  "response": {
+   "total": 7,
+   "unread_count": 7,
+   "limit": 20,
+   "offset": 0,
+   "items": [
+    {
+     "id": "bd20d1f1-de66-4c8b-bae1-4546bffa5e97",
+     "type": "payout_succeeded",
+     "amount_kobo": 1500000,
+     "currency": "NGN",
+     "transaction_id": "transfer-335f6920-c3bb-410e-8638-74d9124e4f9b",
+     "read_at": null,
+     "created_at": "2026-12-10T10:37:37.155739+01:00"
+    },
+    {
+     "id": "b3452754-7fa7-4658-b4cf-3a6f1952a844",
+     "type": "split_completed",
+     "amount_kobo": 3500000,
+     "currency": "NGN",
+     "transaction_id": "salary-b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+     "read_at": null,
+     "created_at": "2026-12-10T10:37:37.155739+01:00"
+    }
+   ]
+  }
+ },
+ "GET /api/v1/rules": {
+  "status": "200",
+  "response": [
+   {
+    "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+    "name": "Save 20 percent",
+    "destination_type": "wallet",
+    "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+    "beneficiary_id": null,
+    "method": "percentage",
+    "value": 2000,
+    "priority": 1,
+    "status": "draft",
+    "deleted_at": null,
+    "created_at": "2026-12-10T10:37:35.289555+01:00",
+    "updated_at": "2026-12-10T10:37:35.289555+01:00"
+   },
+   {
+    "id": "7c487239-36c8-4526-8861-7c47f0da640c",
+    "name": "Family support",
+    "destination_type": "beneficiary",
+    "wallet_id": null,
+    "beneficiary_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+    "method": "fixed",
+    "value": 1500000,
+    "priority": 2,
+    "status": "draft",
+    "deleted_at": null,
+    "created_at": "2026-12-10T10:37:35.300532+01:00",
+    "updated_at": "2026-12-10T10:37:35.300532+01:00"
+   }
+  ]
+ },
+ "GET /api/v1/rules/{rule_id}": {
+  "status": "200",
+  "response": {
+   "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+   "name": "Save 20 percent",
+   "destination_type": "wallet",
+   "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "beneficiary_id": null,
+   "method": "percentage",
+   "value": 2000,
+   "priority": 1,
+   "status": "draft",
+   "deleted_at": null,
+   "created_at": "2026-12-10T10:37:35.289555+01:00",
+   "updated_at": "2026-12-10T10:37:35.289555+01:00"
+  }
+ },
+ "GET /api/v1/salary-account": {
+  "status": "200",
+  "response": {
+   "id": "f9e55b68-a0ae-4a6d-9665-b9433ba633c6",
+   "status": "active",
+   "provider": "simulator",
+   "account_number": "9015628650",
+   "bank_name": "PaySplit Simulation",
+   "account_name": "Sample Placeholder",
+   "currency": "NGN",
+   "ledger_account_id": "bdaf135c-dc13-419f-9c21-c130459195a1",
+   "last_error": null,
+   "retry_allowed": false,
+   "created_at": "2026-12-10T10:37:35.060048+01:00",
+   "updated_at": "2026-12-10T10:37:35.060048+01:00"
+  }
+ },
+ "GET /api/v1/salary-account/balance": {
+  "status": "200",
+  "response": {
+   "ledger_account_id": "bdaf135c-dc13-419f-9c21-c130459195a1",
+   "currency": "NGN",
+   "balance_kobo": 0
+  }
+ },
+ "GET /api/v1/salary-payments": {
+  "status": "200",
+  "response": {
+   "total": 2,
+   "limit": 20,
+   "offset": 0,
+   "items": [
+    {
+     "id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+     "amount_kobo": 10000000,
+     "currency": "NGN",
+     "status": "credited",
+     "funding_provenance": "simulated",
+     "provider_reference": "sim-38b1dc3f06f24568b2b6bf978029411b",
+     "account_number_masked": "******8650",
+     "split_execution_id": "d34d1b2f-ec57-44c5-a5fb-ff2c38dbb050",
+     "split_status": "successful",
+     "transaction_id": "salary-b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+     "paid_at": "2026-12-10T10:37:36.789391+01:00",
+     "created_at": "2026-12-10T10:37:36.783784+01:00"
+    },
+    {
+     "id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+     "amount_kobo": 10000000,
+     "currency": "NGN",
+     "status": "credited",
+     "funding_provenance": "simulated",
+     "provider_reference": "sim-263dc328b7a949e79c762cb315ec1bd6",
+     "account_number_masked": "******8650",
+     "split_execution_id": "f3c8cbf3-2331-4b77-96f6-bd4d3631e81a",
+     "split_status": "successful",
+     "transaction_id": "salary-0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+     "paid_at": "2026-12-10T10:37:36.100442+01:00",
+     "created_at": "2026-12-10T10:37:36.094499+01:00"
+    }
+   ]
+  }
+ },
+ "GET /api/v1/salary-payments/{payment_id}": {
+  "status": "200",
+  "response": {
+   "id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+   "amount_kobo": 10000000,
+   "currency": "NGN",
+   "status": "credited",
+   "funding_provenance": "simulated",
+   "provider_reference": "sim-263dc328b7a949e79c762cb315ec1bd6",
+   "account_number_masked": "******8650",
+   "split_execution_id": "f3c8cbf3-2331-4b77-96f6-bd4d3631e81a",
+   "split_status": "successful",
+   "transaction_id": "salary-0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+   "paid_at": "2026-12-10T10:37:36.100442+01:00",
+   "created_at": "2026-12-10T10:37:36.094499+01:00"
+  }
+ },
+ "GET /api/v1/splits": {
+  "status": "200",
+  "response": {
+   "total": 2,
+   "limit": 20,
+   "offset": 0,
+   "items": [
+    {
+     "id": "d34d1b2f-ec57-44c5-a5fb-ff2c38dbb050",
+     "source": "salary",
+     "salary_payment_id": "b7c8ada5-c5c1-4354-a9a5-022b7e76b239",
+     "trigger": "automatic",
+     "status": "successful",
+     "currency": "NGN",
+     "base_amount_kobo": 10000000,
+     "available_amount_kobo": 10000000,
+     "remaining_kobo": 6500000,
+     "wallet_allocated_kobo": 2000000,
+     "beneficiary_paid_kobo": 1500000,
+     "beneficiary_pending_kobo": 0,
+     "started_at": "2026-12-10T10:37:37.105256+01:00",
+     "completed_at": "2026-12-10T10:37:37.172719+01:00"
+    },
+    {
+     "id": "f3c8cbf3-2331-4b77-96f6-bd4d3631e81a",
+     "source": "salary",
+     "salary_payment_id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+     "trigger": "manual",
+     "status": "successful",
+     "currency": "NGN",
+     "base_amount_kobo": 10000000,
+     "available_amount_kobo": 10000000,
+     "remaining_kobo": 6500000,
+     "wallet_allocated_kobo": 2000000,
+     "beneficiary_paid_kobo": 1500000,
+     "beneficiary_pending_kobo": 0,
+     "started_at": "2026-12-10T10:37:36.750587+01:00",
+     "completed_at": "2026-12-10T10:37:37.075018+01:00"
+    }
+   ]
+  }
+ },
+ "GET /api/v1/splits/{execution_id}": {
+  "status": "200",
+  "response": {
+   "source": "salary",
+   "salary_payment_id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+   "plan_token": null,
+   "currency": "NGN",
+   "payment_count": 1,
+   "salary_paid_at": null,
+   "waiting_payment_count": null,
+   "base_amount_kobo": 10000000,
+   "available_amount_kobo": 10000000,
+   "remaining_kobo": 6500000,
+   "salary_balance_kobo": 13000000,
+   "items": [
+    {
+     "ordinal": 1,
+     "rule_id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+     "rule_name": "Savings 20 percent",
+     "method": "percentage",
+     "rule_value": 2000,
+     "destination_type": "wallet",
+     "destination_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "requested_kobo": 2000000,
+     "available_before_kobo": 10000000,
+     "allocated_kobo": 2000000,
+     "status": "success",
+     "reason": null,
+     "retryable": false,
+     "destination_name": "Rainy day",
+     "destination_detail": "emergency",
+     "destination_balance_kobo": 4000000,
+     "destination_balance_after_kobo": 4000000,
+     "transaction_id": "allocation-41ecd69f-4acc-4b83-b36e-22d315cfc28e",
+     "receipt_available": true
+    },
+    {
+     "ordinal": 2,
+     "rule_id": "7c487239-36c8-4526-8861-7c47f0da640c",
+     "rule_name": "Family support",
+     "method": "fixed",
+     "rule_value": 1500000,
+     "destination_type": "beneficiary",
+     "destination_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "requested_kobo": 1500000,
+     "available_before_kobo": 8000000,
+     "allocated_kobo": 1500000,
+     "status": "success",
+     "reason": null,
+     "retryable": false,
+     "destination_name": "Sample payee",
+     "destination_detail": "Access Bank \u2022\u2022\u2022\u20220000",
+     "destination_balance_kobo": null,
+     "destination_balance_after_kobo": null,
+     "transaction_id": "transfer-b1a1a10a-8c7d-4a63-9bea-d0b083738087",
+     "receipt_available": true
+    }
+   ],
+   "blockers": null,
+   "execution": {
+    "id": "f3c8cbf3-2331-4b77-96f6-bd4d3631e81a",
+    "trigger": "manual",
+    "status": "successful",
+    "started_at": "2026-12-10T10:37:36.750587+01:00",
+    "completed_at": "2026-12-10T10:37:37.075018+01:00",
+    "funding_provenance": "simulated"
+   }
+  }
+ },
+ "GET /api/v1/transactions": {
+  "status": "200",
+  "response": {
+   "total": 9,
+   "limit": 50,
+   "offset": 0,
+   "items": [
+    {
+     "id": "allocation-0782b7d3-fbdb-4fa5-af8b-d9059a79d06b",
+     "type": "wallet_allocation",
+     "reference": "wallet_alloc:0782b7d3-fbdb-4fa5-af8b-d9059a79d06b",
+     "description": "Allocation to Rainy day",
+     "source": "Salary account",
+     "destination": "Rainy day",
+     "status": "success",
+     "amount_kobo": 2700000,
+     "currency": "NGN",
+     "occurred_at": "2026-12-10T10:37:37.438956+01:00",
+     "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "beneficiary_id": null,
+     "receipt_available": true
+    },
+    {
+     "id": "transfer-fbaa8ba9-8d02-456e-adc1-20b949674238",
+     "type": "beneficiary_transfer",
+     "reference": "ps_28a7f5d646514b67baacf4fbc8bd2491",
+     "description": "Transfer to Sample payee",
+     "source": "Salary account",
+     "destination": "Sample payee",
+     "status": "pending",
+     "amount_kobo": 1500000,
+     "currency": "NGN",
+     "occurred_at": "2026-12-10T10:37:37.438956+01:00",
+     "wallet_id": null,
+     "beneficiary_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "receipt_available": false
+    }
+   ]
+  }
+ },
+ "GET /api/v1/transactions/{transaction_id}": {
+  "status": "200",
+  "response": {
+   "id": "allocation-0782b7d3-fbdb-4fa5-af8b-d9059a79d06b",
+   "type": "wallet_allocation",
+   "reference": "wallet_alloc:0782b7d3-fbdb-4fa5-af8b-d9059a79d06b",
+   "description": "Allocation to Rainy day",
+   "source": "Salary account",
+   "destination": "Rainy day",
+   "status": "success",
+   "amount_kobo": 2700000,
+   "currency": "NGN",
+   "occurred_at": "2026-12-10T10:37:37.438956+01:00",
+   "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "beneficiary_id": null,
+   "receipt_available": true,
+   "provider_reference": null,
+   "execution_id": "ee4f44e5-3c65-42a1-b9fd-c24aafdbaa1c",
+   "rule": {
+    "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+    "name": "Savings 20 percent",
+    "method": "percentage",
+    "value": 2000,
+    "priority": 1
+   },
+   "fees_kobo": 0,
+   "failure_reason": null,
+   "status_note": null,
+   "destination_account": null
+  }
+ },
+ "GET /api/v1/wallets": {
+  "status": "200",
+  "response": {
+   "items": [
+    {
+     "id": "2321adfe-64df-4f4d-afae-e3cf72004850",
+     "name": "Spare",
+     "category": "other",
+     "description": null,
+     "target_amount_kobo": 100000000,
+     "balance_kobo": 0,
+     "total_allocated_kobo": 0,
+     "total_moved_back_kobo": 0,
+     "currency": "NGN",
+     "ledger_account_id": "38e8290d-bdec-49c2-9884-762ed67afd31",
+     "existing_rule": null,
+     "archived_at": null,
+     "created_at": "2026-12-10T10:37:35.101165+01:00",
+     "updated_at": "2026-12-10T10:37:35.101165+01:00"
+    },
+    {
+     "id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "name": "Emergency fund",
+     "category": "emergency",
+     "description": null,
+     "target_amount_kobo": 100000000,
+     "balance_kobo": 0,
+     "total_allocated_kobo": 0,
+     "total_moved_back_kobo": 0,
+     "currency": "NGN",
+     "ledger_account_id": "41c48956-3718-412c-ad57-1886bfe4adf1",
+     "existing_rule": null,
+     "archived_at": null,
+     "created_at": "2026-12-10T10:37:35.091745+01:00",
+     "updated_at": "2026-12-10T10:37:35.091745+01:00"
+    }
+   ],
+   "next_cursor": null
+  }
+ },
+ "GET /api/v1/wallets/{wallet_id}": {
+  "status": "200",
+  "response": {
+   "id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "name": "Emergency fund",
+   "category": "emergency",
+   "description": null,
+   "target_amount_kobo": 100000000,
+   "balance_kobo": 0,
+   "total_allocated_kobo": 0,
+   "total_moved_back_kobo": 0,
+   "currency": "NGN",
+   "ledger_account_id": "41c48956-3718-412c-ad57-1886bfe4adf1",
+   "existing_rule": null,
+   "archived_at": null,
+   "created_at": "2026-12-10T10:37:35.091745+01:00",
+   "updated_at": "2026-12-10T10:37:35.091745+01:00"
+  }
+ },
+ "GET /health/live": {
+  "status": "200",
+  "response": {
+   "status": "ok"
+  }
+ },
+ "GET /health/ready": {
+  "status": "200",
+  "response": {
+   "status": "ready"
+  }
+ },
+ "PATCH /api/v1/beneficiaries/{beneficiary_id}": {
+  "status": "200",
+  "response": {
+   "id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+   "name": "Sample payee",
+   "category": "family",
+   "bank_code": "044",
+   "bank_name": "Access Bank",
+   "account_number_masked": "******0000",
+   "account_last4": "0000",
+   "account_name": "Simulated Account 0000",
+   "total_sent_kobo": 0,
+   "narration": "Monthly support",
+   "existing_rule": null,
+   "removed_at": null,
+   "created_at": "2026-12-10T10:37:35.181061+01:00",
+   "updated_at": "2026-12-10T10:37:35.252967+01:00"
+  },
+  "request": {
+   "narration": "Monthly support"
+  }
+ },
+ "PATCH /api/v1/me": {
+  "status": "200",
+  "response": {
+   "id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+   "email": "customer@example.com",
+   "first_name": "Sample",
+   "last_name": "Placeholder",
+   "role": "user",
+   "status": "active",
+   "email_verified_at": "2026-12-10T10:37:34.038775+01:00",
+   "created_at": "2026-12-10T10:37:33.692395+01:00",
+   "profile": {
+    "country": "NG",
+    "phone": "+2348000000000",
+    "expected_salary_day": null,
+    "next_expected_salary_date": null
+   }
+  },
+  "request": {
+   "first_name": "Sample"
+  }
+ },
+ "PATCH /api/v1/rules/{rule_id}": {
+  "status": "200",
+  "response": {
+   "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+   "name": "Savings 20 percent",
+   "destination_type": "wallet",
+   "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "beneficiary_id": null,
+   "method": "percentage",
+   "value": 2000,
+   "priority": 1,
+   "status": "draft",
+   "deleted_at": null,
+   "created_at": "2026-12-10T10:37:35.289555+01:00",
+   "updated_at": "2026-12-10T10:37:35.367464+01:00"
+  },
+  "request": {
+   "name": "Savings 20 percent"
+  }
+ },
+ "PATCH /api/v1/wallets/{wallet_id}": {
+  "status": "200",
+  "response": {
+   "id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "name": "Rainy day",
+   "category": "emergency",
+   "description": null,
+   "target_amount_kobo": 100000000,
+   "balance_kobo": 0,
+   "total_allocated_kobo": 0,
+   "total_moved_back_kobo": 0,
+   "currency": "NGN",
+   "ledger_account_id": "41c48956-3718-412c-ad57-1886bfe4adf1",
+   "existing_rule": null,
+   "archived_at": null,
+   "created_at": "2026-12-10T10:37:35.091745+01:00",
+   "updated_at": "2026-12-10T10:37:35.142486+01:00"
+  },
+  "request": {
+   "name": "Rainy day"
+  }
+ },
+ "POST /api/v1/admin/simulated-pay-ins": {
+  "status": "201",
+  "response": {
+   "reference": "sim-263dc328b7a949e79c762cb315ec1bd6",
+   "customer_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+   "admin_id": "5f839a30-0435-44c8-afd5-36dae13a0cea",
+   "account_number_masked": "******8650",
+   "amount_kobo": 10000000,
+   "status": "credited",
+   "scheduled_at": "2026-12-10T09:37:36.100313Z",
+   "credited_at": "2026-12-10T09:37:36.100442Z",
+   "failure_code": null,
+   "duplicate": false,
+   "split_status": "queued"
+  },
+  "request": {
+   "customer_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+   "amount_kobo": 10000000
+  }
+ },
+ "POST /api/v1/admin/simulated-pay-ins/{reference}/replay": {
+  "status": "200",
+  "response": {
+   "reference": "sim-263dc328b7a949e79c762cb315ec1bd6",
+   "customer_id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
+   "admin_id": "5f839a30-0435-44c8-afd5-36dae13a0cea",
+   "account_number_masked": "******8650",
+   "amount_kobo": 10000000,
+   "status": "credited",
+   "scheduled_at": "2026-12-10T10:37:36.100313+01:00",
+   "credited_at": "2026-12-10T10:37:36.100442+01:00",
+   "failure_code": null,
+   "duplicate": true,
+   "split_status": "successful"
+  }
+ },
+ "POST /api/v1/auth/change-password": {
+  "status": "200",
+  "response": {
+   "access_token": "<access token from login>",
+   "refresh_token": "<refresh token from login>",
+   "token_type": "bearer",
+   "expires_in": 900
+  },
+  "request": {
+   "current_password": "Local-Placeholder-1-reset",
+   "new_password": "Local-Placeholder-1",
+   "confirm_password": "Local-Placeholder-1"
+  }
+ },
+ "POST /api/v1/auth/forgot-password": {
+  "status": "202",
+  "response": {
+   "message": "If an account exists for that email, password reset instructions have been sent."
+  },
+  "request": {
+   "email": "customer@example.com"
+  }
+ },
+ "POST /api/v1/auth/login": {
+  "status": "200",
+  "response": {
+   "access_token": "<access token from login>",
+   "refresh_token": "<refresh token from login>",
+   "token_type": "bearer",
+   "expires_in": 900
+  },
+  "request": {
+   "email": "customer@example.com",
+   "password": "Local-Placeholder-1"
+  }
+ },
+ "POST /api/v1/auth/logout": {
+  "status": "200",
+  "response": {
+   "message": "Logged out successfully."
+  },
+  "request": {
+   "refresh_token": "<refresh token from login>"
+  }
+ },
+ "POST /api/v1/auth/refresh": {
+  "status": "200",
+  "response": {
+   "access_token": "<access token from login>",
+   "refresh_token": "<refresh token from login>",
+   "token_type": "bearer",
+   "expires_in": 900
+  },
+  "request": {
+   "refresh_token": "<refresh token from login>"
+  }
+ },
+ "POST /api/v1/auth/register": {
+  "status": "202",
+  "response": {
+   "message": "Registration received. If your email is eligible, a verification link and code have been sent."
+  },
+  "request": {
+   "first_name": "Test",
+   "last_name": "Placeholder",
+   "email": "customer@example.com",
+   "password": "Local-Placeholder-1",
+   "confirm_password": "Local-Placeholder-1"
+  }
+ },
+ "POST /api/v1/auth/resend-verification": {
+  "status": "202",
+  "response": {
+   "message": "If your account requires verification, a new link and code have been sent."
+  },
+  "request": {
+   "email": "customer@example.com"
+  }
+ },
+ "POST /api/v1/auth/reset-password": {
+  "status": "200",
+  "response": {
+   "message": "Password reset successfully."
+  },
+  "request": {
+   "token": "<token from the email>",
+   "new_password": "Local-Placeholder-1-reset",
+   "confirm_password": "Local-Placeholder-1-reset"
+  }
+ },
+ "POST /api/v1/auth/verify-email": {
+  "status": "200",
+  "response": {
+   "message": "Email verified successfully.",
+   "session": {
+    "access_token": "<access token from login>",
+    "refresh_token": "<refresh token from login>",
+    "token_type": "bearer",
+    "expires_in": 900
+   }
+  },
+  "request": {
+   "token": "<token from the email>"
+  }
+ },
+ "POST /api/v1/auth/verify-email-otp": {
+  "status": "200",
+  "response": {
+   "message": "Email verified successfully.",
+   "session": {
+    "access_token": "<access token from login>",
+    "refresh_token": "<refresh token from login>",
+    "token_type": "bearer",
+    "expires_in": 900
+   }
+  },
+  "request": {
+   "email": "customer@example.com",
+   "code": "856331"
+  }
+ },
+ "POST /api/v1/beneficiaries": {
+  "status": "201",
+  "response": {
+   "id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+   "name": "Sample payee",
+   "category": "family",
+   "bank_code": "044",
+   "bank_name": "Access Bank",
+   "account_number_masked": "******0000",
+   "account_last4": "0000",
+   "account_name": "Simulated Account 0000",
+   "total_sent_kobo": 0,
+   "narration": null,
+   "existing_rule": null,
+   "removed_at": null,
+   "created_at": "2026-12-10T10:37:35.181061+01:00",
+   "updated_at": "2026-12-10T10:37:35.181061+01:00"
+  },
+  "request": {
+   "name": "Sample payee",
+   "category": "family",
+   "bank_code": "044",
+   "bank_name": "Access Bank",
+   "account_number": "0000000000"
+  }
+ },
+ "POST /api/v1/beneficiaries/resolve": {
+  "status": "200",
+  "response": {
+   "account_number": "0000000000",
+   "account_name": "Simulated Account 0000",
+   "bank_code": "044"
+  },
+  "request": {
+   "bank_code": "044",
+   "account_number": "0000000000"
+  }
+ },
+ "POST /api/v1/kyc/liveness": {
+  "status": "200",
+  "request": {
+   "selfie_image": "data:image/jpeg;base64,AAAAAAAAAAAA"
+  },
+  "response": {
+   "verification_id": "7e4bb55d-df65-44c7-ac98-a0b948f705c8",
+   "provider": "didit",
+   "id_type": "nin",
+   "identifier_masked": "*******0000",
+   "identifier_last4": "0000",
+   "overall_status": "approved",
+   "identity_status": "passed",
+   "liveness_status": "passed",
+   "tier": "verified",
+   "next_action": "complete",
+   "failure_reason": null
+  }
+ },
+ "POST /api/v1/kyc/start": {
+  "status": "200",
+  "response": {
+   "verification_id": "7e4bb55d-df65-44c7-ac98-a0b948f705c8",
+   "provider": "didit",
+   "id_type": "nin",
+   "identifier_masked": "*******0000",
+   "identifier_last4": "0000",
+   "overall_status": "approved",
+   "identity_status": "passed",
+   "liveness_status": "passed",
+   "tier": "verified",
+   "next_action": "complete",
+   "failure_reason": null
+  },
+  "request": {
+   "id_type": "nin",
+   "identifier": "00000000000",
+   "selfie_image": "data:image/jpeg;base64,AAAAAAAAAAAA"
+  }
+ },
+ "POST /api/v1/kyc/submit-code": {
+  "status": "200",
+  "request": {
+   "code": "123456"
+  },
+  "response": {
+   "verification_id": "7e4bb55d-df65-44c7-ac98-a0b948f705c8",
+   "provider": "didit",
+   "id_type": "nin",
+   "identifier_masked": "*******0000",
+   "identifier_last4": "0000",
+   "overall_status": "approved",
+   "identity_status": "passed",
+   "liveness_status": "passed",
+   "tier": "verified",
+   "next_action": "complete",
+   "failure_reason": null
+  }
+ },
+ "POST /api/v1/notifications/{notification_id}/read": {
+  "status": "200",
+  "response": {
+   "id": "bd20d1f1-de66-4c8b-bae1-4546bffa5e97",
+   "type": "payout_succeeded",
+   "amount_kobo": 1500000,
+   "currency": "NGN",
+   "transaction_id": "transfer-335f6920-c3bb-410e-8638-74d9124e4f9b",
+   "read_at": "2026-12-10T10:37:37.606027+01:00",
+   "created_at": "2026-12-10T10:37:37.155739+01:00"
+  }
+ },
+ "POST /api/v1/rules": {
+  "status": "201",
+  "response": {
+   "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+   "name": "Save 20 percent",
+   "destination_type": "wallet",
+   "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "beneficiary_id": null,
+   "method": "percentage",
+   "value": 2000,
+   "priority": 1,
+   "status": "draft",
+   "deleted_at": null,
+   "created_at": "2026-12-10T10:37:35.289555+01:00",
+   "updated_at": "2026-12-10T10:37:35.289555+01:00"
+  },
+  "request": {
+   "name": "Save 20 percent",
+   "destination_type": "wallet",
+   "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "method": "percentage",
+   "value": 2000,
+   "priority": 1
+  }
+ },
+ "POST /api/v1/rules/{rule_id}/activate": {
+  "status": "200",
+  "response": {
+   "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+   "name": "Savings 20 percent",
+   "destination_type": "wallet",
+   "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "beneficiary_id": null,
+   "method": "percentage",
+   "value": 2000,
+   "priority": 1,
+   "status": "active",
+   "deleted_at": null,
+   "created_at": "2026-12-10T10:37:35.289555+01:00",
+   "updated_at": "2026-12-10T10:37:36.678876+01:00"
+  }
+ },
+ "POST /api/v1/rules/{rule_id}/pause": {
+  "status": "200",
+  "response": {
+   "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+   "name": "Savings 20 percent",
+   "destination_type": "wallet",
+   "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "beneficiary_id": null,
+   "method": "percentage",
+   "value": 2000,
+   "priority": 1,
+   "status": "paused",
+   "deleted_at": null,
+   "created_at": "2026-12-10T10:37:35.289555+01:00",
+   "updated_at": "2026-12-10T10:37:36.690321+01:00"
+  }
+ },
+ "POST /api/v1/rules/{rule_id}/resume": {
+  "status": "200",
+  "response": {
+   "id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+   "name": "Savings 20 percent",
+   "destination_type": "wallet",
+   "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "beneficiary_id": null,
+   "method": "percentage",
+   "value": 2000,
+   "priority": 1,
+   "status": "active",
+   "deleted_at": null,
+   "created_at": "2026-12-10T10:37:35.289555+01:00",
+   "updated_at": "2026-12-10T10:37:36.698741+01:00"
+  }
+ },
+ "POST /api/v1/salary-account": {
+  "status": "201",
+  "response": {
+   "id": "f9e55b68-a0ae-4a6d-9665-b9433ba633c6",
+   "status": "active",
+   "provider": "simulator",
+   "account_number": "9015628650",
+   "bank_name": "PaySplit Simulation",
+   "account_name": "Sample Placeholder",
+   "currency": "NGN",
+   "ledger_account_id": "bdaf135c-dc13-419f-9c21-c130459195a1",
+   "last_error": null,
+   "retry_allowed": false,
+   "created_at": "2026-12-10T10:37:35.060048+01:00",
+   "updated_at": "2026-12-10T10:37:35.060048+01:00"
+  }
+ },
+ "POST /api/v1/splits/preview": {
+  "status": "200",
+  "response": {
+   "source": "salary",
+   "salary_payment_id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+   "plan_token": null,
+   "currency": "NGN",
+   "payment_count": 1,
+   "salary_paid_at": "2026-12-10T10:37:36.100442+01:00",
+   "waiting_payment_count": 0,
+   "base_amount_kobo": 10000000,
+   "available_amount_kobo": 10000000,
+   "remaining_kobo": 6500000,
+   "salary_balance_kobo": 10000000,
+   "items": [
+    {
+     "ordinal": 1,
+     "rule_id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+     "rule_name": "Savings 20 percent",
+     "method": "percentage",
+     "rule_value": 2000,
+     "destination_type": "wallet",
+     "destination_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "requested_kobo": 2000000,
+     "available_before_kobo": 10000000,
+     "allocated_kobo": 2000000,
+     "status": "allocate",
+     "reason": null,
+     "retryable": false,
+     "destination_name": "Rainy day",
+     "destination_detail": "emergency",
+     "destination_balance_kobo": 0,
+     "destination_balance_after_kobo": 2000000,
+     "transaction_id": null,
+     "receipt_available": false
+    },
+    {
+     "ordinal": 2,
+     "rule_id": "7c487239-36c8-4526-8861-7c47f0da640c",
+     "rule_name": "Family support",
+     "method": "fixed",
+     "rule_value": 1500000,
+     "destination_type": "beneficiary",
+     "destination_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "requested_kobo": 1500000,
+     "available_before_kobo": 8000000,
+     "allocated_kobo": 1500000,
+     "status": "allocate",
+     "reason": null,
+     "retryable": false,
+     "destination_name": "Sample payee",
+     "destination_detail": "Access Bank \u2022\u2022\u2022\u20220000",
+     "destination_balance_kobo": null,
+     "destination_balance_after_kobo": null,
+     "transaction_id": null,
+     "receipt_available": false
+    }
+   ],
+   "blockers": [],
+   "execution": null
+  },
+  "request": {
+   "salary_payment_id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879"
+  }
+ },
+ "POST /api/v1/splits/run-now": {
+  "status": "200",
+  "response": {
+   "source": "salary",
+   "salary_payment_id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+   "plan_token": null,
+   "currency": "NGN",
+   "payment_count": 1,
+   "salary_paid_at": null,
+   "waiting_payment_count": null,
+   "base_amount_kobo": 10000000,
+   "available_amount_kobo": 10000000,
+   "remaining_kobo": 6500000,
+   "salary_balance_kobo": 6500000,
+   "items": [
+    {
+     "ordinal": 1,
+     "rule_id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+     "rule_name": "Savings 20 percent",
+     "method": "percentage",
+     "rule_value": 2000,
+     "destination_type": "wallet",
+     "destination_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "requested_kobo": 2000000,
+     "available_before_kobo": 10000000,
+     "allocated_kobo": 2000000,
+     "status": "success",
+     "reason": null,
+     "retryable": false,
+     "destination_name": "Rainy day",
+     "destination_detail": "emergency",
+     "destination_balance_kobo": 2000000,
+     "destination_balance_after_kobo": 2000000,
+     "transaction_id": "allocation-41ecd69f-4acc-4b83-b36e-22d315cfc28e",
+     "receipt_available": true
+    },
+    {
+     "ordinal": 2,
+     "rule_id": "7c487239-36c8-4526-8861-7c47f0da640c",
+     "rule_name": "Family support",
+     "method": "fixed",
+     "rule_value": 1500000,
+     "destination_type": "beneficiary",
+     "destination_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "requested_kobo": 1500000,
+     "available_before_kobo": 8000000,
+     "allocated_kobo": 1500000,
+     "status": "pending",
+     "reason": null,
+     "retryable": false,
+     "destination_name": "Sample payee",
+     "destination_detail": "Access Bank \u2022\u2022\u2022\u20220000",
+     "destination_balance_kobo": null,
+     "destination_balance_after_kobo": null,
+     "transaction_id": "transfer-b1a1a10a-8c7d-4a63-9bea-d0b083738087",
+     "receipt_available": false
+    }
+   ],
+   "blockers": null,
+   "execution": {
+    "id": "f3c8cbf3-2331-4b77-96f6-bd4d3631e81a",
+    "trigger": "manual",
+    "status": "pending"
+   }
+  },
+  "request": {
+   "salary_payment_id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+   "confirm": true
+  }
+ },
+ "POST /api/v1/splits/{execution_id}/retry-failed": {
+  "status": "200",
+  "response": {
+   "source": "salary",
+   "salary_payment_id": "0e4a60c8-c8be-4ccf-b31a-a554dc0f8879",
+   "plan_token": null,
+   "currency": "NGN",
+   "payment_count": 1,
+   "salary_paid_at": null,
+   "waiting_payment_count": null,
+   "base_amount_kobo": 10000000,
+   "available_amount_kobo": 10000000,
+   "remaining_kobo": 6500000,
+   "salary_balance_kobo": 13000000,
+   "items": [
+    {
+     "ordinal": 1,
+     "rule_id": "f1b52b77-1b7c-4f91-98cf-b708863d8792",
+     "rule_name": "Savings 20 percent",
+     "method": "percentage",
+     "rule_value": 2000,
+     "destination_type": "wallet",
+     "destination_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+     "requested_kobo": 2000000,
+     "available_before_kobo": 10000000,
+     "allocated_kobo": 2000000,
+     "status": "success",
+     "reason": null,
+     "retryable": false,
+     "destination_name": "Rainy day",
+     "destination_detail": "emergency",
+     "destination_balance_kobo": 4000000,
+     "destination_balance_after_kobo": 4000000,
+     "transaction_id": "allocation-41ecd69f-4acc-4b83-b36e-22d315cfc28e",
+     "receipt_available": true
+    },
+    {
+     "ordinal": 2,
+     "rule_id": "7c487239-36c8-4526-8861-7c47f0da640c",
+     "rule_name": "Family support",
+     "method": "fixed",
+     "rule_value": 1500000,
+     "destination_type": "beneficiary",
+     "destination_id": "dde3251a-17ad-407d-80dd-43aa4f2ae881",
+     "requested_kobo": 1500000,
+     "available_before_kobo": 8000000,
+     "allocated_kobo": 1500000,
+     "status": "success",
+     "reason": null,
+     "retryable": false,
+     "destination_name": "Sample payee",
+     "destination_detail": "Access Bank \u2022\u2022\u2022\u20220000",
+     "destination_balance_kobo": null,
+     "destination_balance_after_kobo": null,
+     "transaction_id": "transfer-b1a1a10a-8c7d-4a63-9bea-d0b083738087",
+     "receipt_available": true
+    }
+   ],
+   "blockers": null,
+   "execution": {
+    "id": "f3c8cbf3-2331-4b77-96f6-bd4d3631e81a",
+    "trigger": "manual",
+    "status": "successful",
+    "started_at": "2026-12-10T10:37:36.750587+01:00",
+    "completed_at": "2026-12-10T10:37:37.075018+01:00",
+    "funding_provenance": "simulated"
+   }
+  }
+ },
+ "POST /api/v1/wallets": {
+  "status": "201",
+  "response": {
+   "id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "name": "Emergency fund",
+   "category": "emergency",
+   "description": null,
+   "target_amount_kobo": 100000000,
+   "balance_kobo": 0,
+   "total_allocated_kobo": 0,
+   "total_moved_back_kobo": 0,
+   "currency": "NGN",
+   "ledger_account_id": "41c48956-3718-412c-ad57-1886bfe4adf1",
+   "existing_rule": null,
+   "archived_at": null,
+   "created_at": "2026-12-10T10:37:35.091745+01:00",
+   "updated_at": "2026-12-10T10:37:35.091745+01:00"
+  },
+  "request": {
+   "name": "Emergency fund",
+   "category": "emergency",
+   "target_amount_kobo": 100000000
+  }
+ },
+ "POST /api/v1/wallets/{wallet_id}/move-to-salary": {
+  "status": "200",
+  "response": {
+   "wallet_id": "464d64a3-8266-49d9-9c71-47bfbe0ec912",
+   "amount_kobo": 500000,
+   "currency": "NGN",
+   "ledger_transaction_id": "ad49b4de-2ed9-4f7f-8b80-f5e8869f655a"
+  },
+  "request": {
+   "amount_kobo": 500000
+  }
+ },
+ "POST /api/v1/webhooks/kyc": {
+  "status": "200",
+  "response": {
+   "status": "ok",
+   "duplicate": false
+  }
+ },
+ "POST /api/v1/webhooks/payments": {
+  "status": "200",
+  "response": {
+   "status": "ok",
+   "duplicate": false,
+   "outcome": "credited"
+  }
+ },
+ "POST /api/v1/webhooks/transfers": {
+  "status": "200",
+  "response": {
+   "status": "ok",
+   "duplicate": false,
+   "outcome": "processed"
+  }
+ },
+ "PUT /api/v1/me/expected-salary-day": {
+  "status": "200",
+  "response": {
+   "expected_salary_day": 25,
+   "next_expected_salary_date": "2026-12-25"
+  },
+  "request": {
+   "expected_salary_day": 25
+  }
+ },
+ "PUT /api/v1/me/profile": {
+  "status": "200",
+  "response": {
+   "country": "NG",
+   "phone": "+2348000000000",
+   "expected_salary_day": null,
+   "next_expected_salary_date": null
+  },
+  "request": {
+   "country": "NG",
+   "phone": "08000000000"
+  }
+ }
+}

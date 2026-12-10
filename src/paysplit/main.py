@@ -39,6 +39,7 @@ from paysplit.modules.transactions.router import router as transactions_router
 from paysplit.modules.users.router import router as users_router
 from paysplit.modules.wallets.router import router as wallets_router
 from paysplit.modules.webhooks.router import router as webhooks_router
+from paysplit.openapi import install as install_openapi
 from paysplit.worker import build_account_provider, build_transfer_provider, run_forever
 
 
@@ -167,6 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(salary_payments_router, prefix="/api/v1")
     app.include_router(notifications_router, prefix="/api/v1")
     app.include_router(webhooks_router, prefix="/api/v1")
+    install_openapi(app)
 
     return app
 

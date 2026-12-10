@@ -26,6 +26,7 @@ verification through Didit, and transactional email through Brevo.
 - [Running in the sandbox](#running-in-the-sandbox)
 - [Admin accounts](#admin-accounts)
 - [API overview](#api-overview)
+- [Known limitations](#known-limitations)
 - [Postman collection](#postman-collection)
 - [Testing and code quality](#testing-and-code-quality)
 - [Project layout](#project-layout)
@@ -113,7 +114,10 @@ Check it is running:
 curl localhost:8000/health/live
 ```
 
-Interactive API documentation is served at <http://localhost:8000/docs>.
+Interactive API documentation is served at <http://localhost:8000/docs>. The same OpenAPI document,
+with request and response examples and the error codes of each route, is committed as
+[`openapi.json`](openapi.json). After changing the API, rewrite it with
+`uv run python -m paysplit.openapi`; a test fails while it is out of date.
 
 By default an embedded worker runs inside the API process. It sends email, dispatches
 transfers and reconciles their status. Set `RUN_EMBEDDED_WORKER=false` to run without it.
@@ -365,7 +369,8 @@ change is recorded in `audit_logs`.
 ## API overview
 
 Everything is under `/api/v1`. Authenticated routes take `Authorization: Bearer <access token>`.
-Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable": false}}`.
+Errors use one envelope: `{"error": {"code", "message", "details", "request_id"}}`.
+[`openapi.json`](openapi.json) lists the codes of each route.
 
 | Group | Routes |
 | --- | --- |
@@ -375,13 +380,14 @@ Errors use one envelope: `{"error": {"code": "...", "message": "...", "retryable
 | Salary account | `POST`, `GET /salary-account`, `GET /salary-account/balance` |
 | Dashboard | `GET /dashboard` |
 | Wallets | `GET`, `POST /wallets`, `GET`, `PATCH`, `DELETE /wallets/{id}`, `POST /wallets/{id}/move-to-salary` |
+| Salary payments and balances | `GET /salary-payments`, `/salary-payments/{id}`, `GET /balances` |
 | Banks and beneficiaries | `GET /banks`, `POST /beneficiaries/resolve`, `GET`, `POST /beneficiaries`, `GET`, `PATCH`, `DELETE /beneficiaries/{id}` |
 | Rules | `GET`, `POST /rules`, `GET`, `PATCH`, `DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause`, `/resume` |
 | Splits | `POST /splits/preview`, `POST /splits/run-now`, `GET /splits`, `GET /splits/{id}`, `POST /splits/{id}/retry-failed` |
 | Transactions | `GET /transactions`, `/transactions/statement`, `/transactions/{id}`, `/transactions/{id}/receipt` |
 | Notifications | `GET /notifications`, `POST /notifications/{id}/read` |
 | Webhooks | `POST /webhooks/payments`, `/webhooks/transfers`, `/webhooks/kyc` (signature-verified) |
-| Admin | `GET /admin/ping`, `/admin/overview`, `/admin/users`, `/admin/salary-payments`, `/admin/reconciliation`, `/admin/audit-logs`, `/admin/simulated-pay-ins` (not in production) |
+| Admin | `GET /admin/ping`, `/admin/overview`, `/admin/users`, `/admin/users/{id}`, `/admin/salary-payments`, `/admin/reconciliation`, `/admin/audit-logs`, `/admin/simulated-pay-ins` (not in production) |
 | Ops | `GET /health/live`, `GET /health/ready` |
 
 Paystack allows one webhook URL, so point it at `/api/v1/webhooks/payments`. That route settles
@@ -413,10 +419,75 @@ State-changing money routes (`run-now`, `move-to-salary`) require an `Idempotenc
 Repeating a request with the same key never repeats the effect.
 
 The admin inspection routes (`users`, `salary-payments`, `audit-logs`) take `limit` (1 to 100) and
-`cursor`, and return `{items, next_cursor}`. All admin responses, including the simulator's, mask
+`cursor`, and return `{items, next_cursor}`. `users` also takes `q`, `kyc_status`, `status`, `from` and
+`to`; `salary-payments` takes `user_id`, `status`, `funding_provenance`, `from` and `to`. Dates are
+UTC days, both included. All admin responses, including the simulator's, mask
 names (first character of each word), email and account numbers; the inspection routes also mask
 phone and identity numbers and IP addresses. Admins act on customers by `id`. Rule and wallet
 labels are free text and shown as typed. Every admin read of user data is written to `audit_logs`.
+
+## Known limitations
+
+### Not verified against real services
+
+The tests and the Postman run use a payment simulator, stubbed providers and a local database.
+
+- **Paystack.** The owner reported real test-mode payouts working on 2026-12-10, before the later
+  changes to splitting, held transfers, account provisioning and reconciliation. None of those
+  has run against Paystack. The list endpoints that reconciliation reads were written without
+  access to Paystack's documentation, and account setup retries assume that reading a customer
+  back returns an already assigned account.
+- **Didit.** The BVN name match, the NIN face match and webhook matching on `vendor_data` have not
+  run against Didit. Its documentation does not show a name result for BVN; if none is returned,
+  BVN checks stay in review.
+- **Brevo.** Delivery and how mail clients render the messages were not checked.
+- **Sentry and CI.** Sentry was not tried with a real project, and the GitHub workflow,
+  including the secret scan, has not run on the current code.
+- **Deployment.** The live URL was not tested and may run an older build. Deploying this code needs
+  `alembic upgrade head`.
+
+### Payments and splits
+
+- A transfer Paystack holds for OTP approval and never finalises stays reserved. There is no
+  timeout or manual release.
+- A late `success` on a failed transfer is only flagged; it does not block "retry failed".
+- If Paystack refuses to create a transfer recipient with HTTP 403, the payout stays `processing`
+  for about three minutes before it fails, and Paystack's reason is not kept.
+- A beneficiary's narration is stored but not sent with the transfer.
+- With an `sk_test_` key outside production, account lookup returns a made-up account name.
+- A user who was ever sent a Paystack test pay-in cannot be paid with a live key on the same
+  database. Use a new database for live money.
+- Waiting salary is split as soon as one rule is active, which can be before the user has added
+  the rest.
+- Reconciliation reports differences on request and never corrects money.
+
+### Identity and accounts
+
+- Identity checks cover Nigeria only (BVN and NIN). Didit results are not polled:
+  `action_required` and `reverification_required` arise only from a callback, which the standalone
+  checks may never receive. A callback that names the user without the check's reference cannot
+  revoke an approval.
+- Users approved before accounts were opened automatically get none until they ask for one.
+- There is no account closure.
+
+### API
+
+- Rate limits are held in memory per instance. Routes limited before login key on the client
+  address, so users behind one proxy may share an allowance.
+- Date filters and statement periods are UTC days, not the user's time zone. Timestamps carry the
+  database session's UTC offset, which is not forced to `Z`.
+- `GET /rules` and `GET /balances` are not paginated.
+- Transaction history has no category field or "retrying" status, and there is no per-rule history.
+- Salary account numbers are stored unencrypted; beneficiary account numbers are encrypted.
+- `mypy` passes on `src/paysplit/core` only; the rest of the code still reports errors.
+
+### Not built
+
+- MFA, notification preferences, monthly summary email, payday reminders, new-login alerts, wallet
+  target progress and international identity or payment providers.
+- Web screens for reconciliation, admin user detail, salary payments, split history and the statement
+  with balances. The web app is kept outside this repository.
+- The demo video.
 
 ## Postman collection
 

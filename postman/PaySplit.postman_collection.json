@@ -719,7 +719,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status 409\", () => pm.response.to.have.status(409));",
-                  "pm.test(\"code KYC_CODE_NOT_REQUIRED\", () => pm.expect(pm.response.text()).to.include(\"KYC_CODE_NOT_REQUIRED\"));"
+                  "pm.test(\"code KYC_ALREADY_APPROVED\", () => pm.expect(pm.response.text()).to.include(\"KYC_ALREADY_APPROVED\"));"
                 ]
               }
             }
@@ -2029,6 +2029,69 @@
               }
             }
           ]
+        },
+        {
+          "name": "Preview the leftover balance",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/splits/preview",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "const plan = pm.response.json();",
+                  "pm.test(\"plans the leftover balance\", () => { pm.expect(plan.source === \"balance\" && plan.blockers.length === 0).to.be.true; });",
+                  "pm.collectionVariables.set(\"planToken\", plan.plan_token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Run split on the leftover balance",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/splits/run-now",
+            "header": [
+              {
+                "key": "Idempotency-Key",
+                "value": "balance-{{runId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"plan_token\": \"{{planToken}}\",\n  \"confirm\": true\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -2140,6 +2203,65 @@
           "request": {
             "method": "GET",
             "url": "{{baseUrl}}/api/v1/transactions/statement?from={{monthAgo}}&to={{today}}&format=pdf",
+            "header": []
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "My salary payments",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/salary-payments?limit=20",
+            "header": []
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"lists both salaries\", () => { pm.expect(pm.response.json().total === 2).to.be.true; });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "My salary payment detail",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/salary-payments/{{salaryPaymentId}}",
+            "header": []
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"account number is masked\", () => pm.expect(pm.response.json().account_number_masked).to.match(/^\\*+\\d{4}$/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "My balances",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/balances",
             "header": []
           },
           "event": [
@@ -2311,6 +2433,64 @@
           ]
         },
         {
+          "name": "Search users",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/admin/users?q={{customerEmail}}",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"finds the customer\", () => { pm.expect(pm.response.json().items.length === 1).to.be.true; });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "User detail",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/admin/users/{{customerId}}",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"email is masked\", () => pm.expect(pm.response.json().email_masked).to.include(\"***@\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Salary payments",
           "request": {
             "method": "GET",
@@ -2333,6 +2513,63 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Salary payments in a period",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/admin/salary-payments?from={{monthAgo}}&to={{today}}",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reconciliation report",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/admin/reconciliation",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"ledger balances agree\", () => { pm.expect(pm.response.json().ledger_mismatches.length === 0).to.be.true; });"
                 ]
               }
             }
