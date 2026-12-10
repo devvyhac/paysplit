@@ -29,6 +29,7 @@ class InMemoryRateLimiter:
 
     def __init__(self) -> None:
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        self._windows: dict[str, int] = {}
         self._lock = threading.Lock()
 
     def check(self, key: str, *, max_requests: int, window_seconds: int) -> RateLimitResult:
@@ -36,10 +37,15 @@ class InMemoryRateLimiter:
         now = time.monotonic()
         cutoff = now - window_seconds
         with self._lock:
-            stale_keys = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
+            # Each bucket expires by its own window: scopes have different ones.
+            stale_keys = [
+                k for k, q in self._buckets.items() if not q or q[-1] <= now - self._windows[k]
+            ]
             for stale_key in stale_keys:
                 del self._buckets[stale_key]
+                del self._windows[stale_key]
 
+            self._windows[key] = window_seconds
             bucket = self._buckets[key]
             while bucket and bucket[0] <= cutoff:
                 bucket.popleft()
@@ -57,6 +63,7 @@ class InMemoryRateLimiter:
         """Clear all rate-limit buckets (for tests)."""
         with self._lock:
             self._buckets.clear()
+            self._windows.clear()
 
 
 def _client_identifier(request: Request) -> str:
@@ -74,13 +81,24 @@ def rate_limit(
     """Create a FastAPI dependency enforcing a configured sliding-window rate limit."""
 
     def _dependency(request: Request) -> None:
-        limiter: InMemoryRateLimiter = request.app.state.rate_limiter
-        settings: Settings = request.app.state.settings
-        max_requests: int = getattr(settings, max_attr)
-        window_seconds: int = getattr(settings, window_attr)
-        key = f"{scope}:{_client_identifier(request)}"
-        result = limiter.check(key, max_requests=max_requests, window_seconds=window_seconds)
-        if not result.allowed:
-            raise RateLimitExceededError(retry_after=result.retry_after)
+        enforce_rate_limit(
+            request,
+            f"{scope}:{_client_identifier(request)}",
+            max_attr=max_attr,
+            window_attr=window_attr,
+        )
 
     return _dependency
+
+
+def enforce_rate_limit(request: Request, key: str, *, max_attr: str, window_attr: str) -> None:
+    """Count one request against `key` and raise 429 when the configured limit is used up."""
+    limiter: InMemoryRateLimiter = request.app.state.rate_limiter
+    settings: Settings = request.app.state.settings
+    result = limiter.check(
+        key,
+        max_requests=getattr(settings, max_attr),
+        window_seconds=getattr(settings, window_attr),
+    )
+    if not result.allowed:
+        raise RateLimitExceededError(retry_after=result.retry_after)

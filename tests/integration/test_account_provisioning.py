@@ -112,7 +112,7 @@ def test_synchronous_approval_opens_the_account(kyc_api, pg_session_factory):  #
 def test_callback_approval_queues_one_job(kyc_api, pg_session_factory):  # noqa: F811
     client, _app, settings = kyc_api
     user, headers = _onboard(kyc_api, pg_session_factory, "auto-hook@example.test", match="partial")
-    _start(client, headers, id_type="nin")
+    _start(client, headers, id_type="nin", selfie_image=SELFIE)
     assert _jobs(pg_session_factory) == []
 
     payload = {"status": "Approved", "vendor_data": str(user.id)}

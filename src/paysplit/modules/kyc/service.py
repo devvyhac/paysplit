@@ -58,13 +58,25 @@ def _latest_verification(
     return session.scalars(stmt).first()
 
 
+def _is_standalone(ver: KycVerification) -> bool:
+    """A Didit lookup has no session, so no later step can be tied to it."""
+    return ver.provider == "didit" and ver.provider_reference is None
+
+
 def _can_retry_standalone_lookup(ver: KycVerification) -> bool:
-    return (
-        ver.provider == "didit"
-        and ver.provider_reference is None
-        and ver.overall_status == KycStatus.PENDING_REVIEW.value
+    """The check is undecided and only starting over can finish it."""
+    if not _is_standalone(ver):
+        return False
+    unconfirmed = (
+        ver.overall_status == KycStatus.PENDING_REVIEW.value
         and ver.identity_status == StepStatus.PENDING.value
     )
+    without_liveness = (
+        ver.overall_status == KycStatus.IN_PROGRESS.value
+        and ver.identity_status == StepStatus.PASSED.value
+        and ver.liveness_status == StepStatus.NOT_STARTED.value
+    )
+    return unconfirmed or without_liveness
 
 
 def _to_status_response(ver: KycVerification | None) -> KycStatusResponse:
@@ -358,7 +370,13 @@ def start_liveness(
                 code="KYC_IDENTITY_NOT_PASSED",
                 message="Identity verification must pass before submitting liveness.",
             )
-        if not ver.provider_reference and ver.provider != "didit":
+        if _is_standalone(ver):
+            # A new selfie here would not be matched against the identity photo.
+            raise ConflictError(
+                code="KYC_RESTART_REQUIRED",
+                message="Start verification again with your identity number and a selfie.",
+            )
+        if not ver.provider_reference:
             raise BadRequestError(
                 code="KYC_INVALID_STATE",
                 message="Verification is missing a provider reference.",
@@ -398,13 +416,11 @@ def start_liveness(
 
         previous_status = ver.overall_status
         ver.liveness_status = liveness_result.liveness_status
-        standalone = ver.provider == "didit" and ver.provider_reference is None
-        if liveness_result.overall_status == KycStatus.APPROVED and not standalone:
+        # Approval of a session-based check comes from the provider's callback.
+        if liveness_result.overall_status == KycStatus.APPROVED:
             ver.overall_status = KycStatus.PENDING_REVIEW.value
         else:
             ver.overall_status = liveness_result.overall_status.value
-        if ver.overall_status == KycStatus.APPROVED.value:
-            ver.tier = "verified"
         ver.failure_reason = liveness_result.failure_reason
         money_events.kyc_result(session, ver=ver, previous_status=previous_status)
 

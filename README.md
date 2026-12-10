@@ -251,7 +251,9 @@ With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
 `PAYOUT_FUNDING_MODE=simulator`) you can exercise the whole flow without moving real money:
 
 1. Register and verify the email address.
-2. Start KYC. Approval opens the salary account (`POST /api/v1/salary-account` also does).
+2. Start KYC with a BVN or NIN and a JPEG or PNG selfie of at most 2 MB. Didit matches the selfie
+   to the photo on the identity record and confirms the name, and the liveness check runs on the
+   same selfie. Approval opens the salary account (`POST /api/v1/salary-account` also does).
 3. Create a wallet and a beneficiary. With these defaults the payment simulator accepts any
    10-digit account number for the banks it lists. `PAYMENT_PROVIDER=paystack` with a test key
    outside production does the same without a live lookup, because test keys allow only a few
@@ -484,8 +486,9 @@ ports in `adapters/`, so the simulator and the real providers are interchangeabl
   deduplicated.
 - Money moves only through the ledger, in integer kobo, and every ledger posting has an
   idempotency key. `run-now` and `move-to-salary` also require one from the client.
-- Login, registration, resend, password and data export routes are rate limited. The limiter is
-  in-memory and per instance.
+- Login, registration, resend, password and data export routes are rate limited. KYC `start`,
+  `submit-code` and `liveness` share one allowance per user (`RATE_LIMIT_KYC_MAX`, default 10 an
+  hour). The limiter is in-memory and per instance.
 - Never commit `.env`. It is gitignored.
 
 ## Paystack webhook forwarder (optional)

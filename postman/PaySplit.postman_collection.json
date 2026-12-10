@@ -680,7 +680,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"id_type\": \"nin\",\n  \"identifier\": \"00000000000\"\n}"
+              "raw": "{\n  \"id_type\": \"nin\",\n  \"identifier\": \"00000000000\",\n  \"selfie_image\": \"data:image/jpeg;base64,AAAAAAAAAAAA\"\n}"
             }
           },
           "event": [
@@ -726,7 +726,7 @@
           ]
         },
         {
-          "name": "KYC liveness (stubbed Didit)",
+          "name": "KYC liveness is not needed",
           "request": {
             "method": "POST",
             "url": "{{baseUrl}}/api/v1/kyc/liveness",
@@ -747,8 +747,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"approved\", () => { pm.expect(pm.response.json().overall_status === \"approved\").to.be.true; });"
+                  "pm.test(\"status 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"code KYC_ALREADY_APPROVED\", () => pm.expect(pm.response.text()).to.include(\"KYC_ALREADY_APPROVED\"));"
                 ]
               }
             }

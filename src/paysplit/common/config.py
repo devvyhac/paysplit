@@ -77,6 +77,8 @@ class Settings(BaseSettings):
     RATE_LIMIT_CHANGE_PASSWORD_WINDOW_SECONDS: int = Field(default=60, ge=1)
     RATE_LIMIT_FORGOT_PASSWORD_MAX: int = Field(default=3, ge=1)
     RATE_LIMIT_FORGOT_PASSWORD_WINDOW_SECONDS: int = Field(default=60, ge=1)
+    RATE_LIMIT_KYC_MAX: int = Field(default=10, ge=1)
+    RATE_LIMIT_KYC_WINDOW_SECONDS: int = Field(default=3600, ge=1)
     RATE_LIMIT_EXPORT_MAX: int = Field(default=3, ge=1)
     RATE_LIMIT_EXPORT_WINDOW_SECONDS: int = Field(default=60, ge=1)
 

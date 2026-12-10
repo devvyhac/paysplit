@@ -26,6 +26,16 @@ logger = get_logger(__name__)
 _VERIFIED_STATUSES = {"approved", "verified", "passed", "completed", "success"}
 _FAILED_STATUSES = {"declined", "rejected", "failed", "invalid", "error"}
 
+# Both services face-match the selfie against the enrolment photo held on the identity record:
+# https://docs.didit.me/api-reference/database-validation/nigeria/bank-verification-number
+# https://docs.didit.me/api-reference/database-validation/nigeria/national-id-facial
+_IDENTITY_SERVICES = {
+    "bvn": ("nga_bank_verification_number", "bvn"),
+    "nin": ("nga_national_id_facial", "national_id"),
+}
+# Didit's documented selfie limit for database validation.
+_MAX_SELFIE_BYTES = 2_000_000
+
 
 def _normalize_didit_status(raw_status: str) -> str:
     """Map Didit status strings to normalized 'verified', 'failed', or 'pending'."""
@@ -161,72 +171,52 @@ class DiditVerificationAdapter:
         phone: str | None = None,
         selfie_image: str | None = None,
     ) -> VerificationStartResult:
-        """Submit Nigerian BVN or NIN database validation to Didit without logging raw PII."""
-        fields: dict[str, Any] = {
-            "issuing_state": (None, "NGA"),
-            "vendor_data": (None, user_id),
-            "save_api_request": (None, "false"),
-        }
-        if id_type.lower() == "nin":
-            service = "nga_national_id"
-            fields.update(
-                national_id=(None, identifier),
-                first_name=(None, first_name),
-                last_name=(None, last_name),
-            )
-        elif id_type.lower() == "bvn":
-            service = "nga_bank_verification_number"
-            fields.update(bvn=(None, identifier), selfie=self._selfie_part(selfie_image))
-        else:
+        """Check a BVN or NIN, the owner's name and a selfie with Didit, without logging PII.
+
+        The identity passes only when the registry matches the selfie against its enrolment photo
+        and confirms the name. Passive liveness then runs on that same selfie, which ties the live
+        person to the identity photo. If the liveness call fails, the whole check fails: a later
+        selfie would not have been matched to the identity.
+        """
+        if id_type.lower() not in _IDENTITY_SERVICES:
             raise VerificationError(
                 code="UNSUPPORTED_ID_TYPE",
                 message="Unsupported identity type.",
                 status_code=422,
             )
-        fields["services"] = (None, service)
+        service, identifier_field = _IDENTITY_SERVICES[id_type.lower()]
+        fields: dict[str, Any] = {
+            "issuing_state": (None, "NGA"),
+            "services": (None, service),
+            identifier_field: (None, identifier),
+            "first_name": (None, first_name),
+            "last_name": (None, last_name),
+            "selfie": self._selfie_part(selfie_image),
+            "vendor_data": (None, user_id),
+            "save_api_request": (None, "false"),
+        }
         data = self._request("POST", "/v3/database-validation/", files=fields)
         result = data.get("database_validation")
         if not isinstance(result, dict):
             raise VerificationError(code="KYC_PROVIDER_ERROR", message="Invalid provider result.")
+        # With save_api_request=false, `validations` is one flat map of field results.
         validations = result.get("validations")
-        outcome = (
-            next(
-                (
-                    item.get("outcome_code")
-                    for item in validations
-                    if isinstance(item, dict) and item.get("service_id") == service
-                ),
-                None,
-            )
-            if isinstance(validations, list)
-            else None
-        )
-        fields_match = (
-            isinstance(validations, dict)
-            and validations.get("identification_number") == "full_match"
-            and (service != "nga_national_id" or validations.get("full_name") == "full_match")
+        fields_match = isinstance(validations, dict) and all(
+            validations.get(field) == "full_match"
+            for field in ("identification_number", "full_name")
         )
         status = result.get("status")
         match = result.get("match_type")
         failure_reason = None
         liveness_status = StepStatus.NOT_STARTED.value
-        if status == "Declined" or match == "no_match" or outcome == "NO_MATCH":
+        if status == "Declined" or match == "no_match":
             identity_status = StepStatus.FAILED.value
             failure_reason = "Identity details did not match."
-        elif (
-            status == "Approved" and match == "full_match" and (fields_match or outcome == "MATCH")
-        ):
+        elif status == "Approved" and match == "full_match" and fields_match:
             identity_status = StepStatus.PASSED.value
-            if service == "nga_bank_verification_number" and selfie_image:
-                try:
-                    liveness = self.start_liveness(
-                        provider_reference=None, selfie_image=selfie_image
-                    )
-                except VerificationError as exc:
-                    failure_reason = exc.message
-                else:
-                    liveness_status = liveness.liveness_status
-                    failure_reason = liveness.failure_reason
+            liveness = self.start_liveness(provider_reference=None, selfie_image=selfie_image or "")
+            liveness_status = liveness.liveness_status
+            failure_reason = liveness.failure_reason
         else:
             identity_status = StepStatus.PENDING.value
             liveness_status = StepStatus.PENDING_REVIEW.value
@@ -269,11 +259,13 @@ class DiditVerificationAdapter:
         try:
             extension = formats[header]
             content = base64.b64decode(payload, validate=True)
-            if not content:
-                raise ValueError("Empty selfie")
+            if not content or len(content) > _MAX_SELFIE_BYTES:
+                raise ValueError("Empty or oversized selfie")
         except (KeyError, ValueError):
             raise VerificationError(
-                code="KYC_INVALID_SELFIE", message="Choose a JPEG or PNG selfie.", status_code=422
+                code="KYC_INVALID_SELFIE",
+                message="Choose a JPEG or PNG selfie of at most 2 MB.",
+                status_code=422,
             ) from None
         return f"selfie.{extension}", content, f"image/{extension}"
 

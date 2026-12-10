@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from paysplit.adapters.verification.router import VerificationRouter
 from paysplit.common.config import Settings
 from paysplit.common.db import get_db
+from paysplit.common.rate_limit import enforce_rate_limit
 from paysplit.modules.auth.dependencies import require_verified_email
 from paysplit.modules.auth.models import User
 from paysplit.modules.kyc import service
@@ -37,7 +38,20 @@ def _verification_router(request: Request) -> VerificationRouter:
     return request.app.state.verification_router  # type: ignore[no-any-return]
 
 
-@router.post("/start", response_model=KycStatusResponse)
+def _limit_provider_calls(request: Request, user: User = Depends(require_verified_email)) -> None:
+    """These routes cost a paid provider call: one shared allowance per user, not per address."""
+    enforce_rate_limit(
+        request,
+        f"kyc:{user.id}",
+        max_attr="RATE_LIMIT_KYC_MAX",
+        window_attr="RATE_LIMIT_KYC_WINDOW_SECONDS",
+    )
+
+
+_PAID = [Depends(_limit_provider_calls)]
+
+
+@router.post("/start", response_model=KycStatusResponse, dependencies=_PAID)
 def start_kyc(
     payload: StartKycRequest,
     request: Request,
@@ -57,7 +71,7 @@ def start_kyc(
     )
 
 
-@router.post("/submit-code", response_model=KycStatusResponse)
+@router.post("/submit-code", response_model=KycStatusResponse, dependencies=_PAID)
 def submit_code(
     payload: SubmitCodeRequest,
     request: Request,
@@ -76,7 +90,7 @@ def submit_code(
     )
 
 
-@router.post("/liveness", response_model=KycStatusResponse)
+@router.post("/liveness", response_model=KycStatusResponse, dependencies=_PAID)
 def start_liveness(
     payload: LivenessRequest,
     request: Request,

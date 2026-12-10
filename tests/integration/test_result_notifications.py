@@ -35,21 +35,18 @@ def _notifications(factory, prefix: str) -> list[Notification]:
         return list(session.scalars(query.order_by(Notification.created_at)))
 
 
-def _didit(settings, *, match: str = "full_match", liveness: str = "Approved"):
+def _didit(settings, *, match: str = "full_match", liveness: str | int = "Approved"):
     """The real adapter over a stubbed transport: no request leaves the process."""
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v3/passive-liveness/":
+            if isinstance(liveness, int):
+                return httpx.Response(liveness)
             return httpx.Response(200, json={"liveness": {"status": liveness}})
-        service = (
-            "nga_bank_verification_number"
-            if b"nga_bank_verification_number" in request.content
-            else "nga_national_id"
-        )
         validation = {
             "status": {"full_match": "Approved", "no_match": "Declined"}.get(match, "In Review"),
             "match_type": match,
-            "validations": [{"service_id": service, "outcome_code": "MATCH"}],
+            "validations": {"identification_number": "full_match", "full_name": match},
         }
         return httpx.Response(200, json={"database_validation": validation})
 
@@ -131,17 +128,73 @@ def test_synchronous_result_is_emailed_and_notified(kyc_api, pg_session_factory,
     assert (item["amount_kobo"], item["currency"], item["transaction_id"]) == (None, None, None)
 
 
-def test_result_of_the_liveness_step_is_reported(kyc_api, pg_session_factory):
+def test_a_failed_liveness_call_leaves_nothing_to_finish_with_another_selfie(
+    kyc_api, pg_session_factory
+):
     client, _app, _settings = kyc_api
-    _user, headers = _onboard(kyc_api, pg_session_factory, "nin@example.test")
+    _user, headers = _onboard(kyc_api, pg_session_factory, "down@example.test", liveness=503)
 
-    assert _start(client, headers, id_type="nin")["overall_status"] == "in_progress"
+    body = {"identifier": "22233344455", "id_type": "nin", "selfie_image": SELFIE}
+    response = client.post("/api/v1/kyc/start", headers=headers, json=body)
+
+    assert response.status_code == 503, response.text
+    assert client.get("/api/v1/kyc/status", headers=headers).json()["next_action"] == "start_kyc"
     assert _notifications(pg_session_factory, "kyc") == []
 
+
+def test_unfinished_standalone_check_restarts_instead_of_taking_a_new_selfie(
+    kyc_api, pg_session_factory
+):
+    client, _app, _settings = kyc_api
+    user, headers = _onboard(kyc_api, pg_session_factory, "legacy@example.test")
+    # The state older code left behind: identity passed, no liveness, no session to tie it to.
+    with pg_session_factory() as session:
+        session.add(
+            KycVerification(
+                user_id=user.id,
+                provider="didit",
+                overall_status="in_progress",
+                id_type="nin",
+                identifier_encrypted="unused",
+                identifier_last4="4455",
+                identity_status="passed",
+                liveness_status="not_started",
+            )
+        )
+        session.commit()
+
+    assert client.get("/api/v1/kyc/status", headers=headers).json()["next_action"] == "restart_kyc"
     live = client.post("/api/v1/kyc/liveness", headers=headers, json={"selfie_image": SELFIE})
-    assert live.json()["overall_status"] == "approved", live.text
+    assert (live.status_code, live.json()["error"]["code"]) == (409, "KYC_RESTART_REQUIRED")
+
+    restarted = _start(client, headers, id_type="nin", selfie_image=SELFIE)
+    assert restarted["overall_status"] == "approved"
     assert [n.type for n in _notifications(pg_session_factory, "kyc")] == ["kyc_approved"]
-    assert len(_sent(pg_session_factory)) == 1
+
+
+def test_kyc_calls_are_limited_per_user_across_the_paid_routes(kyc_api, pg_session_factory):
+    client, app, _settings = kyc_api
+    app.state.settings = make_test_settings(RATE_LIMIT_KYC_MAX=2)
+    _user, headers = _onboard(kyc_api, pg_session_factory, "greedy@example.test", match="no_match")
+    _other, other_headers = _onboard(
+        kyc_api, pg_session_factory, "patient@example.test", match="no_match"
+    )
+    body = {"identifier": "22233344455", "id_type": "bvn", "selfie_image": SELFIE}
+
+    # A rejected check can be restarted, but not without end.
+    for _ in range(2):
+        assert _start(client, headers, **body)["overall_status"] == "rejected"
+    for path, payload in (
+        ("start", body),
+        ("submit-code", {"code": "123456"}),
+        ("liveness", {"selfie_image": SELFIE}),
+    ):
+        blocked = client.post(f"/api/v1/kyc/{path}", headers=headers, json=payload)
+        assert blocked.status_code == 429, path
+        assert 0 < int(blocked.headers["Retry-After"]) <= 3600
+
+    assert client.get("/api/v1/kyc/status", headers=headers).status_code == 200
+    assert _start(client, other_headers, **body)["overall_status"] == "rejected"
 
 
 def test_callback_without_a_stored_reference_matches_on_vendor_data(kyc_api, pg_session_factory):
@@ -152,7 +205,8 @@ def test_callback_without_a_stored_reference_matches_on_vendor_data(kyc_api, pg_
         kyc_api, pg_session_factory, "hook-other@example.test", match="partial"
     )
     for who in (headers, other_headers):
-        assert _start(client, who, id_type="nin")["overall_status"] == "pending_review"
+        started = _start(client, who, id_type="nin", selfie_image=SELFIE)
+        assert started["overall_status"] == "pending_review"
 
     for stranger in ("", "not-a-uuid", str(uuid.uuid4())):
         _webhook(client, settings, {"status": "Approved", "vendor_data": stranger})
