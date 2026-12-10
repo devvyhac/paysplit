@@ -1,4 +1,4 @@
-"""Admin-only salary pay-in simulator API."""
+"""Admin-only test salary pay-ins: the payment simulator, or Paystack with a test key."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from paysplit.adapters.payment.port import PaymentProvider
 from paysplit.common.db import get_db
 from paysplit.common.errors import NotFoundError
 from paysplit.common.schemas import BaseRequest
@@ -23,7 +24,7 @@ from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.rules.models import SplitRule
 from paysplit.modules.salary import simulator_service as service
-from paysplit.modules.salary.models import SalaryPayment, SimulatedPayIn
+from paysplit.modules.salary.models import SimulatedPayIn
 from paysplit.modules.splits import service as split_service
 from paysplit.modules.wallets.models import Wallet
 from paysplit.worker import Job, mask_email
@@ -32,12 +33,20 @@ Admin = Annotated[User, Depends(require_admin)]
 Database = Annotated[Session, Depends(get_db)]
 
 
-def require_simulator(request: Request, _admin: Admin) -> None:
+def require_simulator(request: Request, _admin: Admin) -> PaymentProvider:
+    """The provider test pay-ins go through; 404 wherever they are not allowed."""
+    allowed = request.app.state.settings.test_pay_in_provider
+    provider: PaymentProvider = request.app.state.payment_provider
     if (
-        not request.app.state.settings.payment_simulator_enabled
-        or request.app.state.settings.PAYOUT_FUNDING_MODE != "simulator"
+        allowed is None
+        or provider.provider_name != allowed
+        or (allowed == "paystack" and not getattr(provider, "test_mode", False))
     ):
-        raise NotFoundError(code="SIMULATOR_DISABLED", message="Payment simulator is unavailable.")
+        raise NotFoundError(code="SIMULATOR_DISABLED", message="Test pay-ins are unavailable.")
+    return provider
+
+
+PayInProvider = Annotated[PaymentProvider, Depends(require_simulator)]
 
 
 router = APIRouter(
@@ -124,9 +133,7 @@ def pay_in_response(
 ) -> PayInResponse:
     split_status: SplitStatus | None = None
     if pay_in.status == "credited":
-        payment = session.scalar(
-            select(SalaryPayment).where(SalaryPayment.provider_reference == pay_in.reference)
-        )
+        payment = service.payment_of(session, pay_in)
         if payment is None:
             split_status = "queued"
         else:
@@ -162,8 +169,10 @@ def pay_in_response(
 
 
 @router.get("/customers")
-def list_customers(request: Request, admin: Admin, session: Database) -> list[CustomerResponse]:
-    query = service.eligible_customers_query().order_by(User.email, User.id)
+def list_customers(
+    request: Request, admin: Admin, session: Database, provider: PayInProvider
+) -> list[CustomerResponse]:
+    query = service.eligible_customers_query(provider.provider_name).order_by(User.email, User.id)
     customers = [customer_response(user, account) for user, account in session.execute(query)]
     record_read(
         session,
@@ -178,9 +187,13 @@ def list_customers(request: Request, admin: Admin, session: Database) -> list[Cu
 
 @router.get("/customers/{customer_id}")
 def get_customer(
-    customer_id: UUID, request: Request, admin: Admin, session: Database
+    customer_id: UUID,
+    request: Request,
+    admin: Admin,
+    session: Database,
+    provider: PayInProvider,
 ) -> CustomerDetailResponse:
-    eligible = service.eligible_customer(session, customer_id)
+    eligible = service.eligible_customer(session, customer_id, provider_name=provider.provider_name)
     if eligible is None:
         raise service.ineligible_customer()
     rules = session.execute(
@@ -229,6 +242,7 @@ def submit_pay_in(
     response: Response,
     admin: Admin,
     session: Database,
+    provider: PayInProvider,
     idempotency_key: Annotated[
         str, Header(alias="Idempotency-Key", min_length=1, max_length=128, pattern=r"^\S+$")
     ],
@@ -240,6 +254,7 @@ def submit_pay_in(
         amount_kobo=body.amount_kobo,
         delay_seconds=body.delay_seconds,
         idempotency_key=idempotency_key,
+        provider=provider,
     )
     session.commit()
     response.status_code = 200 if duplicate else (202 if pay_in.status == "scheduled" else 201)
@@ -305,9 +320,7 @@ def get_pay_in(
     """Inspect one run: submitted and confirmed amount, each rule's outcome, remainder."""
     pay_in = service.get_request(session, reference)
     base = pay_in_response(session, pay_in)
-    payment = session.scalar(
-        select(SalaryPayment).where(SalaryPayment.provider_reference == pay_in.reference)
-    )
+    payment = service.payment_of(session, pay_in)
     split = None
     if payment is not None:
         execution = split_service.execution_for_payment(session, payment.id)
@@ -339,11 +352,13 @@ def get_pay_in(
 
 
 @router.post("/{reference}/replay")
-def replay_pay_in(reference: str, admin: Admin, session: Database) -> PayInResponse:
+def replay_pay_in(
+    reference: str, admin: Admin, session: Database, provider: PayInProvider
+) -> PayInResponse:
     pay_in = service.get_request(session, reference, lock=True)
     duplicate = False
     if pay_in.status == "credited":
-        duplicate = service.deliver_pay_in(session, pay_in) == "duplicate"
+        duplicate = service.deliver_pay_in(session, pay_in, provider=provider) == "duplicate"
         audit_service.record(
             session,
             action="simulator.pay_in_replayed",

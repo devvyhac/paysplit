@@ -104,8 +104,10 @@ class PaystackPaymentAdapter:
         with self._bank_cache_lock:
             self._bank_cache.clear()
 
-    def _is_test_key(self) -> bool:
-        return self._secret_key.startswith("sk_test_")
+    @property
+    def test_mode(self) -> bool:
+        """A sandbox key outside production; anything else, including no key, is not."""
+        return self._app_env != "production" and self._secret_key.startswith("sk_test_")
 
     def _headers(self) -> dict[str, str]:
         if not self._secret_key:
@@ -123,9 +125,6 @@ class PaystackPaymentAdapter:
     def _signing_secret(self) -> str:
         # Paystack signs webhooks with the merchant secret key; an override is optional.
         return self._webhook_secret or self._secret_key
-
-    def _simulation_enabled(self) -> bool:
-        return self._app_env != "production" and (not self._secret_key or self._is_test_key())
 
     def _request(
         self,
@@ -232,7 +231,7 @@ class PaystackPaymentAdapter:
     def _dva_bank(self) -> str:
         if self._preferred_bank:
             return self._preferred_bank
-        return _TEST_BANK if self._is_test_key() else _LIVE_DEFAULT_BANK
+        return _TEST_BANK if self._secret_key.startswith("sk_test_") else _LIVE_DEFAULT_BANK
 
     def _normalize_account(
         self, data: Any, *, customer_code: str, fallback_name: str
@@ -357,9 +356,7 @@ class PaystackPaymentAdapter:
             and str(notice.get("currency") or "").upper() == "NGN"
         )
         simulated = (
-            confirmed
-            and reference.startswith(SIMULATED_REFERENCE_PREFIX)
-            and self._simulation_enabled()
+            confirmed and reference.startswith(SIMULATED_REFERENCE_PREFIX) and self.test_mode
         )
         data = notice
         if confirmed and not simulated:
@@ -473,7 +470,7 @@ class PaystackPaymentAdapter:
         currency: str = "NGN",
         reference: str | None = None,
     ) -> SimulatedPayInEvent:
-        if not self._simulation_enabled():
+        if not self.test_mode:
             raise PaymentProviderError(
                 code="SIMULATION_FORBIDDEN",
                 message="Pay-in simulation requires a sandbox.",

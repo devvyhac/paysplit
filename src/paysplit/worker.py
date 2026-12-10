@@ -424,7 +424,7 @@ def _process_kyc_notification_job(
             session.commit()
 
 
-def _process_due_simulated_pay_in(session: Session, *, max_attempts: int) -> bool:
+def _process_due_simulated_pay_in(session: Session, provider: Any, *, max_attempts: int) -> bool:
     from paysplit.modules.salary.models import SimulatedPayIn
     from paysplit.modules.salary.simulator_service import deliver_pay_in
 
@@ -455,7 +455,7 @@ def _process_due_simulated_pay_in(session: Session, *, max_attempts: int) -> boo
         # The job lock, salary credit and job completion share one transaction. A stopped
         # process rolls them back together, leaving the job eligible for another worker.
         with session.begin_nested():
-            outcome = deliver_pay_in(session, pay_in)
+            outcome = deliver_pay_in(session, pay_in, provider=provider)
             if outcome == "scheduled":
                 job.run_at = pay_in.scheduled_at
             else:
@@ -583,7 +583,7 @@ _CALL_STARTING_DETAIL = "provider call starting"
 
 def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, provider: Any) -> None:
     """Dispatch/verify outside DB transactions; ambiguous results remain reserved."""
-    from paysplit.common.errors import AppError
+    from paysplit.common.errors import AppError, ForbiddenError
     from paysplit.modules.auth.models import User
     from paysplit.modules.collection_accounts.models import CollectionAccount
     from paysplit.modules.kyc import service as kyc_service
@@ -701,6 +701,18 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
                     monthly_spent_kobo=monthly,
                     for_update=True,
                 )
+                # The last gate before money leaves: balances credited by test pay-ins may
+                # only be paid out in Paystack's sandbox.
+                if (
+                    provider_name == "paystack"
+                    and not getattr(provider, "test_mode", False)
+                    and split_service.holds_test_money(session, user.id)
+                ):
+                    logger.error("Refused payout %s: test pay-in funds, live provider", transfer.id)
+                    raise ForbiddenError(
+                        code="TEST_FUNDS_NOT_PAYABLE",
+                        message="Test pay-in funds can only be paid out in the sandbox.",
+                    )
             except (AppError, ValueError) as exc:
                 session.add(
                     TransferAttempt(
@@ -851,13 +863,17 @@ def run_once(
     for the provider that opens real bank accounts.
     """
     job_types = REGISTERED_JOB_TYPES
+    if simulator_enabled:
+        from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
+
+        pay_in_provider = account_provider or SimulatedPaymentAdapter()
     if account_provider is None:
         job_types = job_types - {JOB_TYPE_PROVISION_ACCOUNT}
     processed = 0
     for _ in range(batch_size):
         with session_factory() as session:
             if simulator_enabled and _process_due_simulated_pay_in(
-                session, max_attempts=max_attempts
+                session, pay_in_provider, max_attempts=max_attempts
             ):
                 processed += 1
                 continue
@@ -1014,9 +1030,7 @@ def main() -> None:
             min_poll_seconds=settings.WORKER_POLL_MIN_SECONDS,
             max_poll_seconds=settings.WORKER_POLL_MAX_SECONDS,
             max_attempts=settings.WORKER_MAX_ATTEMPTS,
-            simulator_enabled=(
-                settings.payment_simulator_enabled and settings.PAYOUT_FUNDING_MODE == "simulator"
-            ),
+            simulator_enabled=settings.test_pay_in_provider is not None,
             transfer_provider=build_transfer_provider(settings),
             account_provider=build_account_provider(settings),
             reconcile_interval_seconds=settings.RECONCILIATION_INTERVAL_SECONDS,

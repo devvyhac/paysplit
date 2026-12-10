@@ -76,10 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "max_poll_seconds": resolved_settings.WORKER_POLL_MAX_SECONDS,
                     "max_attempts": resolved_settings.WORKER_MAX_ATTEMPTS,
                     "stop_event": stop_event,
-                    "simulator_enabled": (
-                        resolved_settings.payment_simulator_enabled
-                        and resolved_settings.PAYOUT_FUNDING_MODE == "simulator"
-                    ),
+                    "simulator_enabled": resolved_settings.test_pay_in_provider is not None,
                     "transfer_provider": build_transfer_provider(resolved_settings),
                     "account_provider": _app.state.payment_provider,
                     "reconcile_interval_seconds": (

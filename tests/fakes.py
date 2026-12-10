@@ -9,6 +9,8 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
+
 from paysplit.adapters.payment.paystack import PaystackPaymentAdapter
 from paysplit.adapters.payment.port import (
     BankInfo,
@@ -216,10 +218,12 @@ class FakePaymentProvider:
         self.fail_on_resolve = fail_on_resolve
         self.invalid_accounts = invalid_accounts or {"0000000000"}
         self.calls: list[str] = []
+        # Simulated pay-ins need a test key; the transport keeps it from reaching Paystack.
         self._delegate = PaystackPaymentAdapter(
-            secret_key="",
+            secret_key="sk_test_fake",
             webhook_secret=webhook_secret,
             app_env=app_env,
+            client=httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(401))),
         )
 
     def create_virtual_account(

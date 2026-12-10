@@ -126,6 +126,18 @@ class Settings(BaseSettings):
         return self.APP_ENV != "production" and self.PAYMENT_PROVIDER != "paystack"
 
     @property
+    def test_pay_in_provider(self) -> Literal["simulator", "paystack"] | None:
+        """Whose salary accounts an admin may send a test pay-in to; None means nobody's.
+
+        Never in production. Under Paystack only a test (`sk_test_`) key qualifies.
+        """
+        if self.APP_ENV == "production":
+            return None
+        if self.PAYMENT_PROVIDER == "paystack":
+            return "paystack" if self.PAYSTACK_SECRET_KEY.startswith("sk_test_") else None
+        return "simulator" if self.PAYOUT_FUNDING_MODE == "simulator" else None
+
+    @property
     def alembic_database_url(self) -> str:
         """Direct database URL for migrations, falling back to DATABASE_URL (AD-8)."""
         return self.DIRECT_DATABASE_URL or self.DATABASE_URL

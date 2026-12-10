@@ -237,8 +237,8 @@ def test_admin_delay_survives_interruption_and_concurrent_replay(
     class WorkerInterrupted(BaseException):
         pass
 
-    def interrupted(session, request):
-        assert original(session, request) == "credited"
+    def interrupted(session, request, *, provider):
+        assert original(session, request, provider=provider) == "credited"
         raise WorkerInterrupted
 
     with monkeypatch.context() as patch:

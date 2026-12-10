@@ -203,7 +203,7 @@ def payments_ready_to_split(session: Session) -> list[SalaryPayment]:
         .join(CollectionAccount, CollectionAccount.id == SalaryPayment.collection_account_id)
         .where(
             *_unsplit(),
-            SalaryPayment.funding_provenance == _expected_provenance(session),
+            SalaryPayment.funding_provenance.in_(_splittable_provenances(session)),
             User.status == "active",
             CollectionAccount.user_id == User.id,
             CollectionAccount.status == "active",
@@ -225,7 +225,7 @@ def payments_ready_to_split(session: Session) -> list[SalaryPayment]:
 
 
 def _unsplit_payments(
-    session: Session, user_id: UUID, *, provenance: str | None, lock: bool
+    session: Session, user_id: UUID, *, provenances: tuple[str, ...] | None, lock: bool
 ) -> list[SalaryPayment]:
     """Credited, posted salary payments no run has consumed yet, oldest first."""
     stmt = (
@@ -233,8 +233,8 @@ def _unsplit_payments(
         .where(SalaryPayment.user_id == user_id, *_unsplit())
         .order_by(SalaryPayment.paid_at, SalaryPayment.id)
     )
-    if provenance is not None:
-        stmt = stmt.where(SalaryPayment.funding_provenance == provenance)
+    if provenances is not None:
+        stmt = stmt.where(SalaryPayment.funding_provenance.in_(provenances))
     if lock:
         stmt = stmt.with_for_update()
     return list(session.scalars(stmt))
@@ -390,6 +390,37 @@ def _expected_provenance(session: Session) -> str:
     return "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
 
 
+def _splittable_provenances(session: Session) -> tuple[str, ...]:
+    """Salary this process may split: the database's own kind, plus admin test pay-ins.
+
+    A verified-funds database also splits simulated salary where Paystack test pay-ins are
+    allowed. The run's payouts go to Paystack like any other; the worker refuses to send
+    them with anything but a test key.
+    """
+    expected = _expected_provenance(session)
+    if expected == "provider_verified" and get_settings().test_pay_in_provider == "paystack":
+        return (expected, "simulated")
+    return (expected,)
+
+
+def holds_test_money(session: Session, user_id: UUID) -> bool:
+    """Whether the user was ever credited by a pay-in that moved no real money.
+
+    Ledger balances are not tracked per pay-in, so this never expires.
+    """
+    return (
+        session.scalar(
+            select(SalaryPayment.id)
+            .where(
+                SalaryPayment.user_id == user_id,
+                SalaryPayment.funding_provenance == "simulated",
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def _pays_beneficiaries(plan: Any) -> bool:
     return any(
         d.rule.destination_type == "beneficiary" and d.allocated_kobo > 0 for d in plan.items
@@ -501,7 +532,7 @@ def preview_split(
     if user is None:
         raise NotFoundError(code="USER_NOT_FOUND", message="User not found.")
     expected_provenance = _expected_provenance(session)
-    candidates = _unsplit_payments(session, owner_id, provenance=None, lock=False)
+    candidates = _unsplit_payments(session, owner_id, provenances=None, lock=False)
     if payment_id is not None and payment_id not in {p.id for p in candidates}:
         raise ConflictError(
             code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
@@ -509,7 +540,8 @@ def preview_split(
     if not candidates:
         return _preview_balance(session, user)
     blockers: list[str] = []
-    payments = [p for p in candidates if p.funding_provenance == expected_provenance]
+    splittable = _splittable_provenances(session)
+    payments = [p for p in candidates if p.funding_provenance in splittable]
     if not payments:
         blockers.append("FUNDING_MODE_MISMATCH")
         payments = candidates
@@ -600,16 +632,15 @@ def execute_split(
         raise ConflictError(
             code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
         )
-    expected_provenance = (
-        "simulated" if _database_funding_mode(session) == "simulator" else "provider_verified"
-    )
-    if payment.funding_provenance != expected_provenance:
+    expected_provenance = _expected_provenance(session)
+    splittable = _splittable_provenances(session)
+    if payment.funding_provenance not in splittable:
         if trigger == "automatic":
             return None
         raise ConflictError(
             code="FUNDING_MODE_MISMATCH", message="Payment funding provenance is not executable."
         )
-    payments = _unsplit_payments(session, user.id, provenance=expected_provenance, lock=True)
+    payments = _unsplit_payments(session, user.id, provenances=splittable, lock=True)
     if payment.id not in {p.id for p in payments}:
         if trigger == "automatic":
             return None
@@ -729,7 +760,7 @@ def execute_balance_split(
         )
         or 0
     )
-    if _unsplit_payments(session, owner_id, provenance=None, lock=False):
+    if _unsplit_payments(session, owner_id, provenances=None, lock=False):
         raise stale
     rules, records, available, readiness = _account_inputs(
         session, account, total_kobo=balance, lock=True

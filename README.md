@@ -175,6 +175,29 @@ The ones you will touch most:
 The mode is recorded in the database, and the API refuses to start if `.env` disagrees with it.
 Keep a separate database per mode.
 
+### Admin test pay-ins
+
+`/api/v1/admin/simulated-pay-ins` sends a test salary to a customer. It exists with the payment
+simulator (funding mode `simulator`), and with `PAYMENT_PROVIDER=paystack` only when the key
+starts `sk_test_` and `APP_ENV` is not `production`. Everywhere else it answers `404`.
+
+Under Paystack a test pay-in differs from a real one in these ways:
+
+- No money reaches Paystack. PaySplit builds the `charge.success` event itself, signs it with
+  its own secret and runs it through the same signature check, parser and ingestion as the
+  webhook. Paystack is not asked to verify it.
+- The payment's reference starts `paystack:sim_`, its `funding_provenance` is `simulated`, and
+  it is recorded with the admin who sent it.
+- Everything after the credit is the same: ledger, split job, notification and email, none of
+  which say it was a test.
+- In a `verified_funds` database the split sends real Paystack test-mode transfers. Those draw
+  on the Paystack test balance, which a test pay-in does not top up, and the run and transfer
+  are recorded as `provider_verified` like any other payout.
+- With a live key or in production, test salary is no longer split, and the worker refuses
+  every Paystack payout (`TEST_FUNDS_NOT_PAYABLE`, the money returns to the salary account) of a
+  user who was ever sent a test pay-in. Balances are not tracked per pay-in, so this includes
+  that user's real salary and never expires. Use a new database for live money.
+
 ### Transfers held for approval
 
 If Paystack answers `otp` ("Confirm transfers before sending" is on), the transfer has not failed:

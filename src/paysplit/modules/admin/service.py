@@ -4,23 +4,30 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from datetime import UTC, date, datetime, time
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
+from paysplit.common.errors import NotFoundError
 from paysplit.common.logging import scrub_string, scrub_value
 from paysplit.common.pagination import decode_cursor, encode_cursor
 from paysplit.common.security import mask_identifier, mask_name
 from paysplit.modules.audit.models import AuditLog
 from paysplit.modules.auth.models import User
+from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.kyc.models import KycVerification
+from paysplit.modules.ledger import service as ledger_service
+from paysplit.modules.rules.models import SplitRule
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.salary.service import executions_by_payment
+from paysplit.modules.splits import service as split_service
 from paysplit.modules.splits.models import BeneficiaryTransfer, SplitExecution
 from paysplit.modules.users.models import UserProfile
+from paysplit.modules.wallets.models import Wallet
 from paysplit.worker import mask_email
 
 
@@ -37,6 +44,15 @@ def _page(
         encode_cursor(page[-1].created_at, page[-1].id) if len(rows) > limit and page else None
     )
     return page, next_cursor
+
+
+def _in_dates(stmt: Any, column: Any, date_from: date | None, date_to: date | None) -> Any:
+    """Keep rows between two UTC days, both included."""
+    if date_from is not None:
+        stmt = stmt.where(column >= datetime.combine(date_from, time.min, tzinfo=UTC))
+    if date_to is not None:
+        stmt = stmt.where(column <= datetime.combine(date_to, time.max, tzinfo=UTC))
+    return stmt
 
 
 def _latest_kyc() -> Any:
@@ -98,25 +114,40 @@ def overview(session: Session) -> dict[str, Any]:
     }
 
 
-def list_users(
-    session: Session,
-    *,
-    kyc_status: str | None,
-    status: str | None,
-    limit: int,
-    cursor: str | None,
-) -> dict[str, Any]:
-    stmt = select(User)
-    if status is not None:
-        stmt = stmt.where(User.status == status)
-    if kyc_status is not None:
-        latest = _latest_kyc()
-        stmt = stmt.outerjoin(latest, latest.c.user_id == User.id).where(
-            func.coalesce(latest.c.overall_status, "not_started") == kyc_status
-        )
-    users, next_cursor = _page(session, stmt, User, limit=limit, cursor=cursor)
-    ids = [user.id for user in users]
+def pay_in_ineligibility(
+    user: User,
+    kyc: KycVerification | None,
+    account: CollectionAccount | None,
+    provider_name: str | None,
+) -> str | None:
+    """Why this user cannot be sent a test pay-in, or None when they can.
 
+    Mirrors `simulator_service.eligible_customers_query`. `provider_name` is None where test
+    pay-ins are not allowed at all.
+    """
+    if provider_name is None:
+        return "test_pay_ins_unavailable"
+    if user.role != "user":
+        return "not_a_customer"
+    if user.status != "active":
+        return "account_inactive"
+    if user.email_verified_at is None:
+        return "email_unverified"
+    if kyc is None or kyc.overall_status != "approved":
+        return "kyc_not_approved"
+    if account is None:
+        return "no_salary_account"
+    if account.status != "active" or account.account_number is None or account.currency != "NGN":
+        return "salary_account_not_active"
+    if account.provider != provider_name:
+        return "salary_account_other_provider"
+    return None
+
+
+def _user_views(
+    session: Session, users: list[User], pay_in_provider: str | None
+) -> list[dict[str, Any]]:
+    ids = [user.id for user in users]
     # Oldest first, so the newest verification wins in the dict.
     verifications = {
         row.user_id: row
@@ -142,6 +173,7 @@ def list_users(
         kyc = verifications.get(user.id)
         profile = profiles.get(user.id)
         account = accounts.get(user.id)
+        reason = pay_in_ineligibility(user, kyc, account, pay_in_provider)
         items.append(
             {
                 "id": user.id,
@@ -172,30 +204,52 @@ def list_users(
                     if account
                     else None
                 ),
+                "pay_in_eligible": reason is None,
+                "pay_in_ineligible_reason": reason,
                 "created_at": user.created_at,
             }
         )
-    return {"items": items, "next_cursor": next_cursor}
+    return items
 
 
-def list_salary_payments(
+def _contains(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def list_users(
     session: Session,
     *,
-    user_id: UUID | None,
+    search: str | None,
+    kyc_status: str | None,
     status: str | None,
-    funding_provenance: str | None,
+    date_from: date | None,
+    date_to: date | None,
+    pay_in_provider: str | None,
     limit: int,
     cursor: str | None,
 ) -> dict[str, Any]:
-    stmt = select(SalaryPayment)
-    if user_id is not None:
-        stmt = stmt.where(SalaryPayment.user_id == user_id)
+    stmt = _in_dates(select(User), User.created_at, date_from, date_to)
+    if search:
+        pattern = _contains(search.strip())
+        stmt = stmt.where(
+            or_(
+                User.email.ilike(pattern, escape="\\"),
+                (User.first_name + " " + User.last_name).ilike(pattern, escape="\\"),
+            )
+        )
     if status is not None:
-        stmt = stmt.where(SalaryPayment.status == status)
-    if funding_provenance is not None:
-        stmt = stmt.where(SalaryPayment.funding_provenance == funding_provenance)
-    payments, next_cursor = _page(session, stmt, SalaryPayment, limit=limit, cursor=cursor)
+        stmt = stmt.where(User.status == status)
+    if kyc_status is not None:
+        latest = _latest_kyc()
+        stmt = stmt.outerjoin(latest, latest.c.user_id == User.id).where(
+            func.coalesce(latest.c.overall_status, "not_started") == kyc_status
+        )
+    users, next_cursor = _page(session, stmt, User, limit=limit, cursor=cursor)
+    return {"items": _user_views(session, users, pay_in_provider), "next_cursor": next_cursor}
 
+
+def _payment_views(session: Session, payments: list[SalaryPayment]) -> list[dict[str, Any]]:
     emails = {
         row.id: row.email
         for row in session.execute(
@@ -226,7 +280,185 @@ def list_salary_payments(
                 "created_at": payment.created_at,
             }
         )
-    return {"items": items, "next_cursor": next_cursor}
+    return items
+
+
+def list_salary_payments(
+    session: Session,
+    *,
+    user_id: UUID | None,
+    status: str | None,
+    funding_provenance: str | None,
+    date_from: date | None,
+    date_to: date | None,
+    limit: int,
+    cursor: str | None,
+) -> dict[str, Any]:
+    stmt = _in_dates(select(SalaryPayment), SalaryPayment.paid_at, date_from, date_to)
+    if user_id is not None:
+        stmt = stmt.where(SalaryPayment.user_id == user_id)
+    if status is not None:
+        stmt = stmt.where(SalaryPayment.status == status)
+    if funding_provenance is not None:
+        stmt = stmt.where(SalaryPayment.funding_provenance == funding_provenance)
+    payments, next_cursor = _page(session, stmt, SalaryPayment, limit=limit, cursor=cursor)
+    return {"items": _payment_views(session, payments), "next_cursor": next_cursor}
+
+
+_RECENT_PAYMENTS = 20
+
+
+def _run_view(session: Session, execution: SplitExecution, pii_key: str) -> dict[str, Any]:
+    """A run as its owner sees it, with beneficiary names masked."""
+    detail = split_service.get_execution(
+        session, execution_id=execution.id, owner_id=None, pii_encryption_key=pii_key
+    )
+    for item in detail["items"]:
+        if item["destination_type"] == "beneficiary" and item["destination_name"]:
+            item["destination_name"] = mask_name(item["destination_name"])
+    return {
+        **detail["execution"],
+        "source": detail["source"],
+        "salary_payment_id": detail["salary_payment_id"],
+        "currency": detail["currency"],
+        "base_amount_kobo": detail["base_amount_kobo"],
+        "available_amount_kobo": detail["available_amount_kobo"],
+        "remaining_kobo": detail["remaining_kobo"],
+        "items": detail["items"],
+    }
+
+
+def user_detail(
+    session: Session,
+    user_id: UUID,
+    *,
+    pay_in_provider: str | None,
+    pii_encryption_key: str,
+    runs_limit: int,
+    runs_offset: int,
+) -> dict[str, Any]:
+    """One user with their destinations, rules, salary payments and split runs."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise NotFoundError(code="USER_NOT_FOUND", message="User not found.")
+    view = _user_views(session, [user], pay_in_provider)[0]
+
+    profile = session.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+    account = session.scalar(select(CollectionAccount).where(CollectionAccount.user_id == user_id))
+    if view["salary_account"] is not None and account is not None:
+        view["salary_account"] |= {
+            "provider": account.provider,
+            "account_name_masked": mask_name(account.account_name)
+            if account.account_name
+            else None,
+            "balance_kobo": ledger_service.get_account_balance(session, account.ledger_account_id),
+        }
+
+    # Archived, removed and deleted rows are listed too: history still refers to them.
+    wallets = list(
+        session.scalars(
+            select(Wallet).where(Wallet.user_id == user_id).order_by(Wallet.created_at, Wallet.id)
+        )
+    )
+    beneficiaries = list(
+        session.scalars(
+            select(Beneficiary)
+            .where(Beneficiary.user_id == user_id)
+            .order_by(Beneficiary.created_at, Beneficiary.id)
+        )
+    )
+    rules = list(
+        session.scalars(
+            select(SplitRule)
+            .where(SplitRule.user_id == user_id)
+            .order_by(SplitRule.priority, SplitRule.created_at, SplitRule.id)
+        )
+    )
+    names: dict[UUID | None, str] = {}
+    for wallet in wallets:
+        names[wallet.id] = wallet.name
+    for beneficiary in beneficiaries:
+        # A beneficiary is usually named after the person being paid.
+        names[beneficiary.id] = mask_name(beneficiary.name)
+
+    owned_payments = SalaryPayment.user_id == user_id
+    payments = list(
+        session.scalars(
+            select(SalaryPayment)
+            .where(owned_payments)
+            .order_by(SalaryPayment.paid_at.desc(), SalaryPayment.id)
+            .limit(_RECENT_PAYMENTS)
+        )
+    )
+    owned_runs = SplitExecution.user_id == user_id
+    runs = list(
+        session.scalars(
+            select(SplitExecution)
+            .where(owned_runs)
+            .order_by(SplitExecution.created_at.desc(), SplitExecution.id)
+            .limit(runs_limit)
+            .offset(runs_offset)
+        )
+    )
+    return view | {
+        "expected_salary_day": profile.expected_salary_day if profile else None,
+        "wallets": [
+            {
+                "id": wallet.id,
+                "name": wallet.name,
+                "category": wallet.category,
+                "currency": wallet.currency,
+                "balance_kobo": ledger_service.get_account_balance(
+                    session, wallet.ledger_account_id
+                ),
+                "archived_at": wallet.archived_at,
+                "created_at": wallet.created_at,
+            }
+            for wallet in wallets
+        ],
+        "beneficiaries": [
+            {
+                "id": beneficiary.id,
+                "name_masked": mask_name(beneficiary.name),
+                "category": beneficiary.category,
+                "bank_name": beneficiary.bank_name,
+                "account_name_masked": mask_name(beneficiary.account_name),
+                "account_number_masked": mask_identifier("******" + beneficiary.account_last4),
+                "removed_at": beneficiary.removed_at,
+                "created_at": beneficiary.created_at,
+            }
+            for beneficiary in beneficiaries
+        ],
+        "rules": [
+            {
+                "id": rule.id,
+                "name": rule.name,
+                "destination_type": rule.destination_type,
+                "destination_id": rule.wallet_id or rule.beneficiary_id,
+                "destination_name": names.get(rule.wallet_id or rule.beneficiary_id),
+                "method": rule.method,
+                "value": str(rule.value),
+                "priority": rule.priority,
+                "status": rule.status,
+                "created_at": rule.created_at,
+            }
+            for rule in rules
+        ],
+        "salary_payments": {
+            "total": session.scalar(
+                select(func.count()).select_from(SalaryPayment).where(owned_payments)
+            ),
+            "items": _payment_views(session, payments),
+        },
+        "split_executions": {
+            "total": session.scalar(
+                select(func.count()).select_from(SplitExecution).where(owned_runs)
+            ),
+            "limit": runs_limit,
+            "offset": runs_offset,
+            "items": [_run_view(session, run, pii_encryption_key) for run in runs],
+        },
+    }
 
 
 def _mask_ip(value: str | None) -> str | None:
@@ -269,10 +501,12 @@ def list_audit_logs(
     actor_user_id: UUID | None,
     target_type: str | None,
     target_id: str | None,
+    date_from: date | None,
+    date_to: date | None,
     limit: int,
     cursor: str | None,
 ) -> dict[str, Any]:
-    stmt = select(AuditLog)
+    stmt = _in_dates(select(AuditLog), AuditLog.created_at, date_from, date_to)
     for column, value in (
         (AuditLog.action, action),
         (AuditLog.actor_user_id, actor_user_id),
