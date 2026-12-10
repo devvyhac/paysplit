@@ -32,3 +32,6 @@ skills-lock.json
 # Frontend is kept out of the GitHub repo
 frontend/
 *.tsbuildinfo
+
+# Local agent instructions, kept off GitHub
+AGENTS.md
