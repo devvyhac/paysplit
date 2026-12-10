@@ -23,6 +23,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from paysplit.common.db import Base, TimestampMixin
 
+# SplitExecutionItem.reason of a pending payout that the provider holds for approval.
+AWAITING_APPROVAL_REASON = "awaiting_provider_approval"
+
 
 class SplitExecution(TimestampMixin, Base):
     __tablename__ = "split_executions"

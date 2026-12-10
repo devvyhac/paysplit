@@ -52,7 +52,7 @@ def test_transfer_creates_recipient_then_sends_with_reference():
         ("success", "success"),
         ("failed", "failed"),
         ("reversed", "reversed"),
-        ("otp", "failed"),
+        ("otp", "processing"),
         ("queued", "processing"),
         ("pending", "processing"),
     ],

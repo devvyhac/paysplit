@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from paysplit.common.config import get_settings
 from paysplit.common.errors import ConflictError
+from paysplit.common.logging import get_logger
 from paysplit.common.security import encrypt_pii
 from paysplit.core.ledger_rules import (
     plan_transfer_reserve,
@@ -18,6 +19,7 @@ from paysplit.core.ledger_rules import (
 )
 from paysplit.core.money import Money
 from paysplit.core.transfer_state import validate_transfer_transition
+from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.models import User
 from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.collection_accounts.models import CollectionAccount
@@ -25,12 +27,15 @@ from paysplit.modules.ledger import service as ledger
 from paysplit.modules.ledger.models import LedgerAccount
 from paysplit.modules.notifications import money_events
 from paysplit.modules.splits.models import (
+    AWAITING_APPROVAL_REASON,
     BeneficiaryTransfer,
     SplitExecution,
     SplitExecutionItem,
     TransferAttempt,
 )
 from paysplit.worker import JOB_TYPE_DISPATCH_TRANSFER, JOB_TYPE_VERIFY_TRANSFER, enqueue_job
+
+logger = get_logger(__name__)
 
 
 def reserve_beneficiary(
@@ -125,8 +130,13 @@ def apply_outcome(
     amount_kobo: int | None = None,
     currency: str | None = None,
     verified: bool = False,
+    awaiting_approval: bool | None = None,
 ) -> BeneficiaryTransfer:
-    """Apply the same locked transition path for verification and provider events."""
+    """Apply the same locked transition path for verification and provider events.
+
+    `awaiting_approval` says whether the provider is holding an unfinished transfer for
+    approval; None means this call learned nothing about it.
+    """
     identity = session.execute(
         select(BeneficiaryTransfer.user_id, BeneficiaryTransfer.execution_item_id).where(
             BeneficiaryTransfer.reference == reference
@@ -174,6 +184,9 @@ def apply_outcome(
     # A repeated final outcome must not touch the item: a retry may now own its status.
     if transfer.status == outcome and outcome != "processing":
         return transfer
+    if transfer.status == "failed" and outcome == "success":
+        _flag_late_success(session, transfer)
+        return transfer
     if (transfer.status in {"failed", "reversed"} and outcome != transfer.status) or (
         transfer.status == "success" and outcome in {"processing", "failed"}
     ):
@@ -202,6 +215,8 @@ def apply_outcome(
             run_at=datetime.now(UTC) + timedelta(seconds=min(300, 2**verify_number)),
         )
         item.status = "pending"
+        if awaiting_approval is not None:
+            item.reason = AWAITING_APPROVAL_REASON if awaiting_approval else None
     elif outcome == "success" and transfer.status != "success":
         pending = ledger.get_or_create_system_account(session, "pending_payout", transfer.currency)
         external = ledger.get_or_create_system_account(session, "external", transfer.currency)
@@ -219,6 +234,7 @@ def apply_outcome(
         transfer.succeeded_at = datetime.now(UTC)
         transfer.status = "success"
         item.status = "success"
+        item.reason = None
         money_events.payout_succeeded(session, transfer=transfer, item=item)
     elif outcome in {"failed", "reversed"}:
         if transfer.status == "success" or transfer.reversal_transaction_id is not None:
@@ -267,6 +283,7 @@ def apply_outcome(
             transfer.release_transaction_id = posting.id
         transfer.status = outcome
         item.status = "reversed" if outcome == "reversed" else "failed"
+        item.reason = None
         money_events.payout_failed(session, transfer=transfer, item=item)
     session.flush()  # sessions run with autoflush=False; persist item status before re-reading
     statuses = list(
@@ -290,3 +307,31 @@ def apply_outcome(
         )
         execution.completed_at = datetime.now(UTC)
     return transfer
+
+
+def _flag_late_success(session: Session, transfer: BeneficiaryTransfer) -> None:
+    """Report a payout the provider says was paid after its money was already released.
+
+    Nothing is moved: someone has to check with the provider whether the beneficiary was paid,
+    and whether a retry paid them again.
+    """
+    logger.error(
+        "Provider reports success for failed transfer %s (reference %s, %s kobo): "
+        "the amount was already returned to the salary account, check for a double payment",
+        transfer.id,
+        transfer.reference,
+        transfer.amount_kobo,
+    )
+    audit_service.record(
+        session,
+        action="transfer.success_after_failure",
+        actor_role="system",
+        target_type="beneficiary_transfer",
+        target_id=str(transfer.id),
+        metadata={
+            "user_id": str(transfer.user_id),
+            "execution_item_id": str(transfer.execution_item_id),
+            "reference": transfer.reference,
+            "amount_kobo": transfer.amount_kobo,
+        },
+    )

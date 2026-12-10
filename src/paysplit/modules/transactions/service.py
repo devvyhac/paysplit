@@ -23,6 +23,7 @@ from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.ledger.models import LedgerTransaction
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.splits.models import (
+    AWAITING_APPROVAL_REASON,
     BeneficiaryTransfer,
     SplitExecution,
     SplitExecutionItem,
@@ -47,6 +48,10 @@ _TYPE_BY_KIND = {v: k for k, v in _KIND_BY_TYPE.items()}
 _UNCERTAIN_NOTE = (
     "This payment is awaiting confirmation from the payment provider. "
     "It has not failed and will update automatically."
+)
+_AWAITING_APPROVAL_NOTE = (
+    "This transfer is waiting for approval at the payment provider and has not been sent yet. "
+    "The amount stays reserved until the provider confirms or rejects it."
 )
 
 
@@ -349,6 +354,7 @@ def get_transaction(session: Session, *, user_id: UUID, transaction_id: str) -> 
         status_note=None,
         destination_account=None,
     )
+    item = None
     if kind in ("allocation", "transfer"):
         item = session.get(SplitExecutionItem, rid)
         assert item is not None
@@ -361,7 +367,8 @@ def get_transaction(session: Session, *, user_id: UUID, transaction_id: str) -> 
     if kind == "transfer":
         _transfer_detail(session, detail, rid)
     if row.status in ("pending", "processing"):
-        detail["status_note"] = _UNCERTAIN_NOTE
+        awaiting = item is not None and item.reason == AWAITING_APPROVAL_REASON
+        detail["status_note"] = _AWAITING_APPROVAL_NOTE if awaiting else _UNCERTAIN_NOTE
     detail["receipt_available"] = row.status == "success"
     return detail
 

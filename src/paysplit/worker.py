@@ -26,7 +26,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
 from paysplit.adapters.email.port import EmailDeliveryError, EmailMessage, EmailProvider
-from paysplit.adapters.payment.port import MOCK_TRANSFER_ID_PREFIX
+from paysplit.adapters.payment.port import MOCK_TRANSFER_ID_PREFIX, OTP_REQUIRED_DETAIL
 from paysplit.common.db import Base, TimestampMixin
 from paysplit.common.logging import get_logger, scrub_string
 
@@ -698,7 +698,7 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
         else:
             result = provider.verify_transfer(reference=reference)
         status = result.status
-        if status == "failed" and result.detail:
+        if result.detail and (status == "failed" or result.detail == OTP_REQUIRED_DETAIL):
             error = result.detail[:240]
     except TimeoutError:
         status, error = "processing", "timeout after provider acceptance"
@@ -713,9 +713,10 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
             # Count only earlier "not found" answers: interrupted or unanswered lookups also
             # leave attempt rows and must not bring the release of the money closer.
             with session_factory() as check:
-                not_found, submitted_at = check.execute(
+                not_found, held_for_approval, submitted_at = check.execute(
                     select(
                         func.count().filter(TransferAttempt.detail.startswith(_NOT_FOUND_DETAIL)),
+                        func.count().filter(TransferAttempt.detail == OTP_REQUIRED_DETAIL),
                         func.min(TransferAttempt.created_at).filter(
                             TransferAttempt.detail == _CALL_STARTING_DETAIL
                         ),
@@ -723,8 +724,11 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
                 ).one()
             # Never created at the provider (e.g. the request was lost): stop retrying. Until
             # both limits are met the transfer stays `processing` and is looked up again.
+            # A transfer the provider once held for approval did reach it, so "not found"
+            # is not proof that nothing was sent: it stays reserved.
             if (
-                not_found + 1 >= _MAX_NOT_FOUND_VERIFIES
+                not held_for_approval
+                and not_found + 1 >= _MAX_NOT_FOUND_VERIFIES
                 and called_at - submitted_at >= _MIN_NOT_FOUND_AGE
             ):
                 status = "failed"
@@ -769,6 +773,7 @@ def _process_transfer_job(session_factory: sessionmaker[Session], job: Job, prov
                 amount_kobo=amount_kobo,
                 currency=currency,
                 verified=verify_only,
+                awaiting_approval=None if result is None else result.detail == OTP_REQUIRED_DETAIL,
             )
         db_job = session.get(Job, job.id)
         if db_job:

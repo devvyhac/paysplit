@@ -16,6 +16,7 @@ import httpx
 
 from paysplit.adapters.payment.port import (
     MOCK_TRANSFER_ID_PREFIX,
+    OTP_REQUIRED_DETAIL,
     BankInfo,
     PayInWebhookEvent,
     PaymentProviderError,
@@ -534,9 +535,9 @@ class PaystackPaymentAdapter:
         status = _TRANSFER_STATUS.get(raw_status, "processing")
         detail = raw_status or None
         if raw_status == "otp":
-            # Nothing is sent until the OTP is confirmed, which an unattended worker cannot do.
-            status = "failed"
-            detail = "otp_required: disable 'Confirm transfers before sending' in Paystack settings"
+            # Paystack still holds the transfer and can send it once the OTP is confirmed, so
+            # it is not a failure: releasing the money here could pay the beneficiary twice.
+            detail = OTP_REQUIRED_DETAIL
         raw_id = data.get("id")
         returned_ref = str(data.get("reference") or reference)
         return TransferResult(

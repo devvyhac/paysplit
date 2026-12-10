@@ -171,6 +171,19 @@ The ones you will touch most:
 The mode is recorded in the database, and the API refuses to start if `.env` disagrees with it.
 Keep a separate database per mode.
 
+### Transfers held for approval
+
+If Paystack answers `otp` ("Confirm transfers before sending" is on), the transfer has not failed:
+Paystack still holds it. The payout stays `processing`, its amount stays reserved, it is looked up
+again about every five minutes and no retry is offered. The split run item has `reason`
+`awaiting_provider_approval` and the transaction detail's `status_note` says it is waiting for
+approval. The money is released only when Paystack reports the transfer failed or reversed. There
+is no timeout and no manual release.
+
+If Paystack reports `success` for a transfer that PaySplit already marked `failed`, no money moves.
+It is written to the error log and to the audit log as `transfer.success_after_failure` for
+someone to check, in particular whether a retry paid the beneficiary a second time.
+
 ### Mock payouts (test mode)
 
 A Paystack test account may be unable to send transfers (for example when transfer OTP cannot be

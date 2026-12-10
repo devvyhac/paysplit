@@ -8,6 +8,8 @@ from typing import Any, Protocol
 
 # provider_transfer_id prefix of a payout that was faked and never sent.
 MOCK_TRANSFER_ID_PREFIX = "mock_"
+# TransferResult.detail of a payout the provider holds until someone approves it.
+OTP_REQUIRED_DETAIL = "otp_required: waiting for transfer approval"
 
 
 class PaymentProviderError(Exception):

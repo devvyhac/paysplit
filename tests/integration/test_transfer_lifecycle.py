@@ -5,17 +5,29 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from tests.integration.test_salary_collection import _StubEmailProvider
 from tests.integration.test_split_execution import _prepare, split_api  # noqa: F401
 
-from paysplit.adapters.payment.port import TransferOutcomeEvent
+from paysplit.adapters.payment.port import (
+    OTP_REQUIRED_DETAIL,
+    PaymentProviderError,
+    TransferOutcomeEvent,
+    TransferResult,
+)
 from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
 from paysplit.core.ledger_rules import AccountType
+from paysplit.modules.audit.models import AuditLog
 from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.ledger.models import LedgerAccount, LedgerTransaction
 from paysplit.modules.ledger.service import get_or_create_system_account
-from paysplit.modules.splits.models import BeneficiaryTransfer, SplitExecution, SplitExecutionItem
+from paysplit.modules.splits.models import (
+    AWAITING_APPROVAL_REASON,
+    BeneficiaryTransfer,
+    SplitExecution,
+    SplitExecutionItem,
+    TransferAttempt,
+)
 from paysplit.modules.splits.service import _usage
 from paysplit.modules.splits.transfers import apply_outcome
 from paysplit.modules.webhooks.service import ingest_transfer_outcome
@@ -433,3 +445,183 @@ def test_retry_skips_payouts_of_deleted_rules(split_api, pg_session_factory):  #
     assert nothing.status_code == 409, nothing.text
     assert nothing.json()["error"]["code"] == "NOTHING_TO_RETRY"
     assert len(_transfers()) == 3
+
+
+class _HeldForApproval(SimulatedPaymentAdapter):
+    """Answers like Paystack with transfer OTP on; `answer` is what the next lookup gets."""
+
+    answer = "otp"
+
+    def transfer(self, *, reference: str, **_kwargs):
+        self.calls.append("transfer")
+        return TransferResult(reference, "processing", "otp_1", OTP_REQUIRED_DETAIL)
+
+    def verify_transfer(self, *, reference: str):
+        self.calls.append("verify_transfer")
+        if self.answer == "not_found":
+            raise PaymentProviderError(code="TRANSFER_NOT_FOUND", message="none")
+        if self.answer == "otp":
+            return TransferResult(reference, "processing", "otp_1", OTP_REQUIRED_DETAIL)
+        return TransferResult(reference, self.answer, "otp_1", "pending")
+
+
+def _run_payout(split_api, factory, tag: str) -> str:  # noqa: F811
+    """Split 100k into a 25k wallet share and a 20k bank payout; return the run id."""
+    client, _user, headers, _settings = split_api
+    _wallet_id, payment_id = _prepare(split_api, factory, tag)
+    beneficiary = client.post(
+        "/api/v1/beneficiaries",
+        headers=headers,
+        json={
+            "name": "Rent",
+            "category": "rent",
+            "bank_code": "058",
+            "bank_name": "Guaranty Trust Bank",
+            "account_number": "0123456789",
+        },
+    )
+    assert beneficiary.status_code == 201, beneficiary.text
+    rule = client.post(
+        "/api/v1/rules",
+        headers=headers,
+        json={
+            "name": "Rent payout",
+            "destination_type": "beneficiary",
+            "beneficiary_id": beneficiary.json()["id"],
+            "method": "fixed",
+            "value": 20_000,
+            "priority": 2,
+        },
+    )
+    assert rule.status_code == 201, rule.text
+    client.post(f"/api/v1/rules/{rule.json()['id']}/activate", headers=headers)
+    run = client.post(
+        "/api/v1/splits/run-now",
+        headers=headers | {"Idempotency-Key": tag},
+        json={"salary_payment_id": str(payment_id), "confirm": True},
+    )
+    assert run.status_code == 200, run.text
+    return run.json()["execution"]["id"]
+
+
+def _money(factory, user_id) -> tuple[int, int]:
+    """Salary-account and pending-payout balances."""
+    with factory() as session:
+        account = session.scalar(
+            select(CollectionAccount).where(CollectionAccount.user_id == user_id)
+        )
+        salary = session.get(LedgerAccount, account.ledger_account_id).cached_balance
+        pending = get_or_create_system_account(session, AccountType.PENDING_PAYOUT)
+        return salary, pending.cached_balance
+
+
+def _look_up_now(factory, provider) -> None:
+    with factory() as session:
+        session.execute(update(Job).where(Job.status == "pending").values(run_at=datetime.now(UTC)))
+        session.commit()
+    run_once(factory, _StubEmailProvider(), batch_size=10, transfer_provider=provider)
+
+
+def test_payout_held_for_otp_stays_reserved_until_the_provider_decides(
+    split_api,  # noqa: F811
+    pg_session_factory,
+):
+    client, user, headers, _settings = split_api
+    run_url = f"/api/v1/splits/{_run_payout(split_api, pg_session_factory, 'otp-held')}"
+    provider = _HeldForApproval()
+    run_once(pg_session_factory, _StubEmailProvider(), batch_size=10, transfer_provider=provider)
+
+    def _seen() -> tuple[str, str | None, bool, str, str | None]:
+        item = client.get(run_url, headers=headers).json()["items"][1]
+        (row,) = client.get(
+            "/api/v1/transactions?type=beneficiary_transfer", headers=headers
+        ).json()["items"]
+        detail = client.get(f"/api/v1/transactions/{row['id']}", headers=headers).json()
+        return (
+            item["status"],
+            item["reason"],
+            item["retryable"],
+            detail["status"],
+            detail["status_note"],
+        )
+
+    def _assert_waiting() -> None:
+        item_status, reason, retryable, status, note = _seen()
+        assert (item_status, reason, retryable) == ("pending", AWAITING_APPROVAL_REASON, False)
+        assert status == "processing" and "waiting for approval" in note
+        assert _money(pg_session_factory, user.id) == (55_000, 20_000)
+
+    _assert_waiting()
+    retry = client.post(f"{run_url}/retry-failed", headers=headers)
+    assert retry.status_code == 409, retry.text
+    _look_up_now(pg_session_factory, provider)
+    _assert_waiting()
+
+    # However long the provider says it has no such transfer, it did once hold it.
+    with pg_session_factory() as session:
+        session.execute(
+            update(TransferAttempt).values(created_at=datetime.now(UTC) - timedelta(days=1))
+        )
+        session.commit()
+    provider.answer = "not_found"
+    for _ in range(4):
+        _look_up_now(pg_session_factory, provider)
+    _assert_waiting()
+
+    provider.answer = "processing"  # approved, not yet paid
+    _look_up_now(pg_session_factory, provider)
+    _item_status, reason, _retryable, status, note = _seen()
+    assert (reason, status) == (None, "processing")
+    assert "waiting for approval" not in note
+
+    provider.answer = "success"
+    _look_up_now(pg_session_factory, provider)
+    assert _seen()[:4] == ("success", None, False, "success")
+    assert _money(pg_session_factory, user.id) == (55_000, 0)
+
+
+def test_success_after_failure_is_flagged_and_moves_no_money(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    caplog,
+):
+    _client, user, _headers, _settings = split_api
+    _run_payout(split_api, pg_session_factory, "late-success")
+    with pg_session_factory() as session:
+        transfer = session.scalar(
+            select(BeneficiaryTransfer).where(BeneficiaryTransfer.user_id == user.id)
+        )
+    provider = SimulatedPaymentAdapter({transfer.reference: "failed"})
+    run_once(pg_session_factory, _StubEmailProvider(), batch_size=10, transfer_provider=provider)
+    assert _money(pg_session_factory, user.id) == (75_000, 0)
+
+    def _ledger_count() -> int:
+        with pg_session_factory() as session:
+            return session.scalar(select(func.count()).select_from(LedgerTransaction))
+
+    postings = _ledger_count()
+    event = TransferOutcomeEvent(
+        provider="simulator",
+        event_key="success-after-failure",
+        event_type="transfer.success",
+        reference=transfer.reference,
+        outcome="success",
+        provider_transfer_id=f"sim_{transfer.reference}",
+    )
+    for expected in ("processed", "duplicate"):
+        with pg_session_factory() as session:
+            assert ingest_transfer_outcome(session, event=event) == expected
+            session.commit()
+
+    assert _ledger_count() == postings
+    assert _money(pg_session_factory, user.id) == (75_000, 0)
+    assert "Provider reports success for failed transfer" in caplog.text
+    with pg_session_factory() as session:
+        assert session.get(BeneficiaryTransfer, transfer.id).status == "failed"
+        (entry,) = session.scalars(
+            select(AuditLog).where(
+                AuditLog.action == "transfer.success_after_failure",
+                AuditLog.target_id == str(transfer.id),
+            )
+        ).all()
+        assert entry.metadata_json["amount_kobo"] == 20_000
