@@ -18,6 +18,7 @@ dependencies = [
     "resend>=2.4.0,<3.0.0",
     "cryptography>=51.0.1",
     "phonenumbers>=9.0.45",
+    "sentry-sdk>=2.20.0,<3.0.0",
 ]
 
 [dependency-groups]

@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     DATABASE_URL: str = Field(min_length=1)
     DIRECT_DATABASE_URL: str | None = None
 
+    # Error tracking. Blank leaves Sentry off.
+    SENTRY_DSN: str = ""
+
     # Auth & JWT
     JWT_SECRET: str = Field(min_length=16)
     JWT_ALGORITHM: str = "HS256"

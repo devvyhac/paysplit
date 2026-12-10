@@ -100,6 +100,7 @@ def make_test_settings(**overrides: Any) -> Settings:
         "PAYSTACK_SECRET_KEY": "",
         "PAYSTACK_WEBHOOK_SECRET": "",
         "PAYSTACK_MOCK_TRANSFERS": False,
+        "SENTRY_DSN": "",
         "DIDIT_API_KEY": "test-didit-api-key",
         "DIDIT_WEBHOOK_SECRET": "test-didit-webhook-secret",
         "BREVO_API_KEY": "xkeysib-test-dummy-key-0001",

@@ -55,6 +55,9 @@ class _Paystack:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.paths.append(request.url.path)
+        if request.url.path == "/bank":
+            bank = {"name": "Guaranty Trust Bank", "code": "058", "active": True}
+            return httpx.Response(200, json={"status": True, "data": [bank]})
         if request.url.path == "/transferrecipient":
             return httpx.Response(200, json={"status": True, "data": {"recipient_code": "RCP_1"}})
         if request.url.path == "/transfer":
@@ -356,7 +359,7 @@ def test_split_of_a_test_pay_in_pays_through_paystack_test_mode(make_scenario):
     scenario.work(_adapter(scenario.upstream))
     scenario.work(_adapter(scenario.upstream))
 
-    assert scenario.upstream.paths == ["/transferrecipient", "/transfer"]
+    assert scenario.upstream.paths == ["/bank", "/transferrecipient", "/transfer"]
     assert scenario.salary_balance() == 55_000
     with scenario.factory() as session:
         run = session.scalar(select(SplitExecution))

@@ -19,7 +19,11 @@ from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.kyc import service as kyc_service
 from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.ledger.models import LedgerAccount
-from paysplit.modules.rules.service import destination_rule_summaries
+from paysplit.modules.rules.service import (
+    destination_rule_summaries,
+    lock_owner,
+    pause_rules_for_removed_destination,
+)
 from paysplit.modules.splits.models import WalletSalaryRequest
 from paysplit.modules.transactions.service import destination_totals
 from paysplit.modules.wallets.models import Wallet
@@ -274,6 +278,7 @@ def archive_wallet(
     ip_address: str | None = None,
 ) -> WalletResponse:
     """Soft-archive a wallet after row-locking its LedgerAccount and checking guards."""
+    lock_owner(session, user.id)
     wallet = _get_owned_active_wallet(
         session,
         user_id=user.id,
@@ -307,6 +312,7 @@ def archive_wallet(
         )
 
     wallet.archived_at = datetime.now(UTC)
+    pause_rules_for_removed_destination(session, user, "wallet", wallet.id, ip_address=ip_address)
     audit_service.record(
         session,
         action="wallet.archived",

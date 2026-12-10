@@ -23,7 +23,7 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker, validates
 
 from paysplit.adapters.email.port import EmailDeliveryError, EmailMessage, EmailProvider
 from paysplit.adapters.payment.port import MOCK_TRANSFER_ID_PREFIX, OTP_REQUIRED_DETAIL
@@ -62,6 +62,9 @@ EMAIL_JOB_TYPES: frozenset[str] = frozenset({JOB_TYPE_SEND_EMAIL, JOB_TYPE_KYC_N
 DELIVERY_STATE_KEY = "delivery_state"
 DELIVERY_CLAIMED = "claimed"
 DELIVERY_SENDING = "sending"
+# These emails carry a link or code that signs in or resets a password. Their bodies are dropped
+# as soon as the job is finished.
+SECRET_EMAIL_TEMPLATES: frozenset[str] = frozenset({"password_reset", "email_verify"})
 DEFAULT_JOB_LEASE_SECONDS = 600.0
 DEFAULT_RECONCILIATION_INTERVAL_SECONDS = 300.0
 
@@ -99,6 +102,16 @@ class Job(TimestampMixin, Base):
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    @validates("status")
+    def _purge_secret_body(self, _key: str, status: str) -> str:
+        """Every path that finishes a job passes here, whether it was sent or given up on."""
+        payload = self.payload or {}
+        if status in ("completed", "dead_letter") and (
+            payload.get("template") in SECRET_EMAIL_TEMPLATES
+        ):
+            self.payload = {k: v for k, v in payload.items() if k not in ("html", "text")}
+        return status
 
 
 class EmailLog(Base):
@@ -1014,9 +1027,11 @@ def main() -> None:
     from paysplit.common.config import get_settings
     from paysplit.common.db import create_db_engine, create_session_factory
     from paysplit.common.logging import configure_logging
+    from paysplit.common.monitoring import configure_sentry
 
     settings = get_settings()
     configure_logging("DEBUG" if settings.DEBUG else "INFO")
+    configure_sentry(settings)
     engine = create_db_engine(settings.DATABASE_URL)
     session_factory = create_session_factory(engine)
     provider = BrevoEmailProvider(

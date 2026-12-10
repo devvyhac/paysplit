@@ -59,7 +59,11 @@ class BeneficiaryCreateRequest(BaseRequest):
     name: str = Field(min_length=1, max_length=100)
     category: BeneficiaryCategory
     bank_code: str = Field(min_length=1, max_length=32)
-    bank_name: str = Field(min_length=1, max_length=128)
+    bank_name: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Ignored: the name comes from the bank list entry for bank_code.",
+    )
     account_number: str = Field(min_length=10, max_length=10, pattern=r"^\d{10}$")
     narration: str | None = Field(default=None, max_length=255)
 
@@ -70,7 +74,11 @@ class BeneficiaryUpdateRequest(BaseRequest):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     category: BeneficiaryCategory | None = None
     bank_code: str | None = Field(default=None, min_length=1, max_length=32)
-    bank_name: str | None = Field(default=None, min_length=1, max_length=128)
+    bank_name: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Ignored: the name comes from the bank list entry for bank_code.",
+    )
     account_number: str | None = Field(
         default=None,
         min_length=10,

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from paysplit.common.logging import get_logger, get_request_id
+from paysplit.common.security_headers import SECURITY_HEADERS
 
 logger = get_logger(__name__)
 
@@ -147,6 +148,7 @@ def error_response(
     message: str,
     details: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
+    request_id: str | None = None,
 ) -> JSONResponse:
     """Build a standard error envelope JSONResponse."""
     body = {
@@ -154,7 +156,7 @@ def error_response(
             "code": code,
             "message": message,
             "details": details or {},
-            "request_id": get_request_id() or "",
+            "request_id": request_id or get_request_id() or "",
         }
     }
     return JSONResponse(status_code=status_code, content=body, headers=headers)
@@ -199,10 +201,19 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    def _handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
-        logger.exception("Unhandled exception: %s", type(exc).__name__)
+    def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        # This runs outside the request middleware: the id and headers come from the request.
+        request_id = getattr(request.state, "request_id", "")
+        logger.exception(
+            "Unhandled exception: %s", type(exc).__name__, extra={"failed_request_id": request_id}
+        )
+        headers = dict(SECURITY_HEADERS)
+        if request_id:
+            headers["X-Request-ID"] = request_id
         return error_response(
             status_code=500,
             code="INTERNAL_SERVER_ERROR",
             message="An unexpected error occurred.",
+            headers=headers,
+            request_id=request_id,
         )

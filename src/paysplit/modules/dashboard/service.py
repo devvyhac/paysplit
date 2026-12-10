@@ -17,18 +17,20 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
-from sqlalchemy import exists, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session
 
 from paysplit.common.errors import ConflictError, NotFoundError
 from paysplit.common.schemas import BaseResponse
 from paysplit.common.security import mask_identifier
 from paysplit.modules.auth.models import User
+from paysplit.modules.beneficiaries.models import Beneficiary
 from paysplit.modules.collection_accounts import service as collection_service
 from paysplit.modules.collection_accounts.schemas import SalaryAccountResponse
 from paysplit.modules.kyc import service as kyc_service
 from paysplit.modules.ledger.models import LedgerAccount
 from paysplit.modules.rules.models import SplitRule
+from paysplit.modules.rules.service import FULL_SHARE, active_percentage_total
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.splits import service as splits_service
 from paysplit.modules.splits.router import ExecutionSummary
@@ -60,7 +62,8 @@ class DashboardSalaryAccount(BaseResponse):
 class DashboardPrompt(BaseResponse):
     code: str = Field(
         description="complete_profile, verify_identity, set_up_salary_account, "
-        "salary_account_pending, create_split_rule or set_expected_salary_day"
+        "salary_account_pending, create_split_rule, review_paused_rules, "
+        "rules_over_allocated or set_expected_salary_day"
     )
     message: str
 
@@ -182,6 +185,45 @@ def _run_now(session: Session, user: User) -> DashboardRunNow:
     )
 
 
+def _rule_problems(session: Session, user: User) -> list[tuple[str, str]]:
+    """Rules the owner should change: lost destinations and percentages above 100%."""
+    problems: list[tuple[str, str]] = []
+    lost_destination = session.scalar(
+        select(
+            exists().where(
+                SplitRule.user_id == user.id,
+                SplitRule.status == "paused",
+                or_(
+                    SplitRule.wallet_id.in_(
+                        select(Wallet.id).where(Wallet.archived_at.is_not(None))
+                    ),
+                    SplitRule.beneficiary_id.in_(
+                        select(Beneficiary.id).where(Beneficiary.removed_at.is_not(None))
+                    ),
+                ),
+            )
+        )
+    )
+    if lost_destination:
+        problems.append(
+            (
+                "review_paused_rules",
+                "A split rule is paused because its wallet or beneficiary was removed. "
+                "Delete it or choose another destination.",
+            )
+        )
+    total = active_percentage_total(session, user.id)
+    if total > FULL_SHARE:
+        problems.append(
+            (
+                "rules_over_allocated",
+                f"Your active percentage rules add up to {total / 100:g}%. Rules that no longer "
+                "fit are skipped, lowest priority first. Bring the total to 100% or less.",
+            )
+        )
+    return problems
+
+
 def _prompts(
     session: Session,
     user: User,
@@ -207,6 +249,7 @@ def _prompts(
     )
     if not has_rule:
         prompts.append(("create_split_rule", "Create and activate a split rule."))
+    prompts.extend(_rule_problems(session, user))
     if profile is not None and profile.expected_salary_day is None:
         prompts.append(("set_expected_salary_day", "Set the day you expect your salary."))
     return [DashboardPrompt(code=code, message=message) for code, message in prompts]

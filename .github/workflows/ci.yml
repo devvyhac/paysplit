@@ -7,6 +7,20 @@ on:
     branches: [main, master]
 
 jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history: a removed secret is still exposed.
+          fetch-depth: 0
+
+      - name: Scan for secrets (gitleaks)
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.28.0
+          git /repo --redact --no-banner
+
   verify:
     runs-on: ubuntu-latest
 

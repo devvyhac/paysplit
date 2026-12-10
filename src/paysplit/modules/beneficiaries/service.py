@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from paysplit.adapters.payment.port import PaymentProvider, PaymentProviderError
 from paysplit.common.config import Settings
-from paysplit.common.errors import AppError, NotFoundError
+from paysplit.common.errors import AppError, BadRequestError, NotFoundError
 from paysplit.common.pagination import ExistingRuleSummary, decode_cursor, encode_cursor
 from paysplit.common.security import decrypt_pii, encrypt_pii, mask_identifier
 from paysplit.modules.audit import service as audit_service
@@ -27,7 +27,11 @@ from paysplit.modules.beneficiaries.schemas import (
     BeneficiaryUpdateRequest,
     ResolvedAccountResponse,
 )
-from paysplit.modules.rules.service import destination_rule_summaries
+from paysplit.modules.rules.service import (
+    destination_rule_summaries,
+    lock_owner,
+    pause_rules_for_removed_destination,
+)
 from paysplit.modules.transactions.service import destination_totals
 
 
@@ -112,6 +116,14 @@ def list_banks(
     )
 
 
+def _bank_name(payment_provider: PaymentProvider, bank_code: str) -> str:
+    """The listed name of a bank. A name sent by the client is never stored."""
+    for bank in list_banks(payment_provider=payment_provider).banks:
+        if bank.code == bank_code:
+            return bank.name[:128]
+    raise BadRequestError(code="UNKNOWN_BANK", message="Choose a bank from the bank list.")
+
+
 def resolve_beneficiary_account(
     *,
     payment_provider: PaymentProvider,
@@ -142,6 +154,7 @@ def create_beneficiary(
     ip_address: str | None = None,
 ) -> BeneficiaryResponse:
     """Resolve account outside DB tx, encrypt NUBAN, and persist beneficiary."""
+    bank_name = _bank_name(payment_provider, payload.bank_code)
     try:
         resolved = payment_provider.resolve_account(
             account_number=payload.account_number,
@@ -159,7 +172,7 @@ def create_beneficiary(
             name=payload.name,
             category=payload.category,
             bank_code=payload.bank_code,
-            bank_name=payload.bank_name,
+            bank_name=bank_name,
             account_number_encrypted=encrypted,
             account_last4=last4,
             account_name=resolved.account_name,
@@ -279,10 +292,12 @@ def update_beneficiary(
     account_provided = "account_number" in fields_set and payload.account_number is not None
 
     resolved_account_name: str | None = None
+    resolved_bank_name: str | None = None
     new_encrypted: str | None = None
     new_last4: str | None = None
 
     if bank_changed or account_provided:
+        resolved_bank_name = _bank_name(payment_provider, target_bank_code)
         target_account_number = (
             payload.account_number
             if account_provided and payload.account_number is not None
@@ -313,8 +328,8 @@ def update_beneficiary(
             beneficiary.category = payload.category
         if "bank_code" in fields_set and payload.bank_code is not None:
             beneficiary.bank_code = payload.bank_code
-        if "bank_name" in fields_set and payload.bank_name is not None:
-            beneficiary.bank_name = payload.bank_name
+        if resolved_bank_name is not None:
+            beneficiary.bank_name = resolved_bank_name
         if "narration" in fields_set:
             beneficiary.narration = payload.narration
         if new_encrypted is not None and new_last4 is not None:
@@ -354,7 +369,8 @@ def remove_beneficiary(
     beneficiary_id: uuid.UUID,
     ip_address: str | None = None,
 ) -> BeneficiaryResponse:
-    """Soft-remove an owner-scoped beneficiary."""
+    """Soft-remove an owner-scoped beneficiary and pause the rule that pays it."""
+    lock_owner(session, user.id)
     beneficiary = _get_owned_active_beneficiary(
         session,
         user_id=user.id,
@@ -362,6 +378,9 @@ def remove_beneficiary(
         for_update=True,
     )
     beneficiary.removed_at = datetime.now(UTC)
+    pause_rules_for_removed_destination(
+        session, user, "beneficiary", beneficiary.id, ip_address=ip_address
+    )
     audit_service.record(
         session,
         action="beneficiary.removed",

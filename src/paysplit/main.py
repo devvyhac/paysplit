@@ -18,7 +18,8 @@ from paysplit.common.config import Settings, get_settings
 from paysplit.common.db import create_db_engine, create_session_factory
 from paysplit.common.errors import ServiceUnavailableError, register_exception_handlers
 from paysplit.common.logging import configure_logging
-from paysplit.common.middleware import RequestContextMiddleware
+from paysplit.common.middleware import RequestContextMiddleware, RequestGuardMiddleware
+from paysplit.common.monitoring import configure_sentry
 from paysplit.common.rate_limit import InMemoryRateLimiter
 from paysplit.modules.admin.router import router as admin_inspection_router
 from paysplit.modules.auth.dependencies import public_route
@@ -45,6 +46,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the PaySplit FastAPI application."""
     resolved_settings = settings or get_settings()
     configure_logging("DEBUG" if resolved_settings.DEBUG else "INFO")
+    configure_sentry(resolved_settings)
 
     engine = create_db_engine(resolved_settings.DATABASE_URL)
     session_factory = create_session_factory(engine)
@@ -115,6 +117,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.verification_router = VerificationRouter({"NG": didit_adapter})
     app.state.payment_provider = build_account_provider(resolved_settings)
 
+    # Added first so it runs innermost: its refusals still get the request id and headers.
+    app.add_middleware(RequestGuardMiddleware)
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(
         CORSMiddleware,

@@ -8,7 +8,7 @@ from typing import Literal
 
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,89 @@ from paysplit.modules.rules.schemas import (
 from paysplit.modules.wallets.models import Wallet
 
 Transition = Literal["activate", "pause", "resume"]
+
+# 100% of a salary payment, in basis points.
+FULL_SHARE = 10_000
+
+
+def lock_owner(session: Session, user_id: uuid.UUID) -> None:
+    """Serialize changes to one owner's rules and destinations with each other and with splits.
+
+    Take it before locking any rule or destination: split runs lock the user first too.
+    """
+    session.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
+def active_percentage_total(
+    session: Session, user_id: uuid.UUID, *, excluding: uuid.UUID | None = None
+) -> int:
+    """Basis points claimed by the owner's active percentage rules. Fixed rules do not count."""
+    stmt = select(func.coalesce(func.sum(SplitRule.value), 0)).where(
+        SplitRule.user_id == user_id,
+        SplitRule.status == "active",
+        SplitRule.method == "percentage",
+    )
+    if excluding is not None:
+        stmt = stmt.where(SplitRule.id != excluding)
+    with session.no_autoflush:
+        return int(session.scalar(stmt) or 0)
+
+
+def _assert_within_full_share(
+    session: Session, rule: SplitRule, *, share: int, share_before: int
+) -> None:
+    """Refuse a change that raises the active percentage total above 100%.
+
+    Rules already above 100% from before this check keep running, and any change that does not
+    raise the total is still allowed.
+    """
+    if share <= share_before:
+        return
+    others = active_percentage_total(session, rule.user_id, excluding=rule.id)
+    if others + share > FULL_SHARE:
+        raise ConflictError(
+            code="RULES_OVER_ALLOCATED",
+            message=(
+                "Active percentage rules cannot add up to more than 100%. "
+                f"Your other active rules already use {others / 100:g}%."
+            ),
+            details={"other_active_basis_points": others, "rule_basis_points": share},
+        )
+
+
+def _share(method: str, value: int) -> int:
+    return value if method == "percentage" else 0
+
+
+def pause_rules_for_removed_destination(
+    session: Session,
+    user: User,
+    destination_type: DestinationType,
+    destination_id: uuid.UUID,
+    *,
+    ip_address: str | None,
+) -> None:
+    """Pause the active rule of a wallet or beneficiary being removed. The caller commits."""
+    column = SplitRule.wallet_id if destination_type == "wallet" else SplitRule.beneficiary_id
+    stmt = select(SplitRule).where(
+        SplitRule.user_id == user.id, column == destination_id, SplitRule.status == "active"
+    )
+    for rule in session.scalars(stmt.with_for_update()):
+        rule.status = "paused"
+        audit_service.record(
+            session,
+            action="split_rule.paused",
+            actor_user_id=user.id,
+            actor_role=user.role,
+            target_type="split_rule",
+            target_id=str(rule.id),
+            ip_address=ip_address,
+            metadata={
+                "status": rule.status,
+                "destination_type": destination_type,
+                "reason": "destination_removed",
+            },
+        )
 
 
 def _live_rules(user_id: uuid.UUID) -> Select[tuple[SplitRule]]:
@@ -139,6 +222,7 @@ def create_rule(
     *,
     ip_address: str | None,
 ) -> SplitRuleResponse:
+    lock_owner(session, user.id)
     _lock_destination(session, user.id, payload)
     rule = SplitRule(user_id=user.id, **payload.model_dump())
     session.add(rule)
@@ -162,6 +246,7 @@ def update_rule(
     *,
     ip_address: str | None,
 ) -> SplitRuleResponse:
+    lock_owner(session, user.id)
     rule = _get_rule(session, user.id, rule_id, lock=True)
     changes = payload.model_dump(exclude_unset=True)
     configuration = {field: getattr(rule, field) for field in SplitRuleCreateRequest.model_fields}
@@ -176,6 +261,13 @@ def update_rule(
             ]
         ) from exc
     _lock_destination(session, user.id, validated)
+    if rule.status == "active":
+        _assert_within_full_share(
+            session,
+            rule,
+            share=_share(validated.method, validated.value),
+            share_before=_share(rule.method, rule.value),
+        )
     for field in changes:
         setattr(rule, field, getattr(validated, field))
     return _save(session, user, rule, "updated", ip_address)
@@ -188,6 +280,7 @@ def delete_rule(
     *,
     ip_address: str | None,
 ) -> SplitRuleResponse:
+    lock_owner(session, user.id)
     rule = _get_rule(session, user.id, rule_id, lock=True)
     rule.status = "deleted"
     rule.deleted_at = datetime.now(UTC)
@@ -202,6 +295,7 @@ def transition_rule(
     *,
     ip_address: str | None,
 ) -> SplitRuleResponse:
+    lock_owner(session, user.id)
     rule = _get_rule(session, user.id, rule_id, lock=True)
     source, target, action = {
         "activate": ("draft", "active", "activated"),
@@ -216,6 +310,9 @@ def transition_rule(
     if target == "active":
         _lock_destination(session, user.id, rule)
         assert_kyc_approved(session, user, action=RestrictedActionKind.RULE_ACTIVATION.value)
+        _assert_within_full_share(
+            session, rule, share=_share(rule.method, rule.value), share_before=0
+        )
     rule.status = target
     return _save(session, user, rule, action, ip_address)
 

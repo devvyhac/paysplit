@@ -315,6 +315,17 @@ A salary split that can pay no rule is still recorded, with status `failed` and 
 owner gets a `split_skipped` notification, or `split_partial` when only some rules were skipped. A run
 whose rules are all paid gets `split_completed`, once the last payout succeeds.
 
+## Rule limits and removed destinations
+
+Active percentage rules cannot add up to more than 100%. Activating, resuming or editing a rule
+that would raise the total above that returns `409 RULES_OVER_ALLOCATED`. Fixed amounts are not
+counted. Rules already above 100% keep running in priority order; the owner can lower, pause or
+delete them, and the dashboard shows a `rules_over_allocated` prompt until the total fits.
+
+Removing a wallet or beneficiary pauses its active rule. The dashboard shows
+`review_paused_rules` until the rule is deleted or pointed somewhere else. Migration
+`0020_security_cleanup` pauses rules that already point at a removed destination.
+
 ## Splitting the leftover balance
 
 `POST /splits/preview` with `{}` plans the oldest unsplit salary. When there is none, it plans over the
@@ -489,6 +500,13 @@ ports in `adapters/`, so the simulator and the real providers are interchangeabl
 - Login, registration, resend, password and data export routes are rate limited. KYC `start`,
   `submit-code` and `liveness` share one allowance per user (`RATE_LIMIT_KYC_MAX`, default 10 an
   hour). The limiter is in-memory and per instance.
+- Password-reset and verification emails are stripped from the job queue once sent or given up on.
+- Responses carry HSTS. Request bodies are limited to 1 MiB, or 6 MiB for the KYC selfie routes
+  (`413 REQUEST_TOO_LARGE`).
+- Sentry is off unless `SENTRY_DSN` is set. Exception messages, request data and local variables
+  are not sent.
+- A beneficiary's `bank_name` comes from the bank list for its `bank_code`.
+- CI scans the git history for secrets with gitleaks.
 - Never commit `.env`. It is gitignored.
 
 ## Paystack webhook forwarder (optional)

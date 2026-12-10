@@ -11,6 +11,9 @@ from pydantic import Field, StrictInt
 from paysplit.common.pagination import ExistingRuleSummary
 from paysplit.common.schemas import BaseRequest, BaseResponse
 
+# The largest amount the database column holds.
+MAX_AMOUNT_KOBO = 2**63 - 1
+
 WalletCategory = Literal[
     "savings",
     "emergency",
@@ -29,7 +32,7 @@ class WalletCreateRequest(BaseRequest):
     name: str = Field(min_length=1, max_length=100)
     category: WalletCategory
     description: str | None = Field(default=None, max_length=2000)
-    target_amount_kobo: StrictInt | None = Field(default=None, gt=0)
+    target_amount_kobo: StrictInt | None = Field(default=None, gt=0, le=MAX_AMOUNT_KOBO)
 
 
 class WalletUpdateRequest(BaseRequest):
@@ -38,7 +41,7 @@ class WalletUpdateRequest(BaseRequest):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     category: WalletCategory | None = None
     description: str | None = Field(default=None, max_length=2000)
-    target_amount_kobo: StrictInt | None = Field(default=None, gt=0)
+    target_amount_kobo: StrictInt | None = Field(default=None, gt=0, le=MAX_AMOUNT_KOBO)
 
 
 class WalletResponse(BaseResponse):

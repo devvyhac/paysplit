@@ -18,7 +18,6 @@ from paysplit.main import create_app
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.audit.models import AuditLog
 from paysplit.modules.kyc.models import KycVerification
-from paysplit.modules.rules import service as rules_service
 from paysplit.modules.rules.models import WALLET_UNIQUE, SplitRule
 from paysplit.worker import Job
 
@@ -306,7 +305,7 @@ def test_ownership_validation_and_priority_order(api, pg_session_factory):
     )
 
 
-def test_opposing_moves_reject_occupied_destinations(api, monkeypatch):
+def test_opposing_moves_reject_occupied_destinations(api):
     client, _, headers, _ = api
     first = _wallet_rule_payload(client, headers)
     second = _wallet_rule_payload(client, headers)
@@ -314,15 +313,7 @@ def test_opposing_moves_reject_occupied_destinations(api, monkeypatch):
     assert [response.status_code for response in created] == [201, 201]
     first_id, second_id = (response.json()["id"] for response in created)
 
-    barrier = Barrier(2, timeout=10)
-    lock_destination = rules_service._lock_destination
-
-    def synchronize_moves(*args):
-        lock_destination(*args)
-        barrier.wait()
-
-    monkeypatch.setattr(rules_service, "_lock_destination", synchronize_moves)
-
+    # The owner lock serializes the two moves; each must still find the other rule in the way.
     def move(rule_id, target_wallet_id):
         return client.patch(
             f"{RULES}/{rule_id}", headers=headers, json={"wallet_id": target_wallet_id}
