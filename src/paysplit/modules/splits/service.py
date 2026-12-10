@@ -308,7 +308,7 @@ def _gate_blockers(session: Session, user: User, amount: int) -> list[str]:
     if user.status != "active":
         blockers.append("ACCOUNT_INACTIVE")
     try:
-        kyc_service.assert_kyc_approved(session, user, action="split_execution", for_update=True)
+        kyc_service.assert_kyc_approved(session, user, action="split_execution")
     except ForbiddenError as exc:
         if exc.code not in blockers:
             blockers.append(exc.code)

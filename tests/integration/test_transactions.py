@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from tests.integration.test_salary_collection import _auth_headers, _create_user
 from tests.integration.test_split_execution import _prepare, split_api  # noqa: F401
+
+from paysplit.modules.salary.models import SalaryPayment
 
 BASE = "/api/v1/transactions"
 
@@ -82,3 +84,48 @@ def test_history_filters_detail_receipt_and_statement(split_api, pg_session_fact
     assert client.get(f"{BASE}/{alloc['id']}/receipt", headers=other_headers).status_code == 404
     assert client.get(f"{BASE}/not-an-id", headers=headers).status_code == 404
     assert client.get(BASE).status_code == 401
+
+
+def test_statement_balances_carry_over_and_add_up(split_api, pg_session_factory):  # noqa: F811
+    client, _user, headers, _settings = split_api
+    _wallet_id, payment_id = _prepare(split_api, pg_session_factory, "tx-balances")
+    _run_split(client, headers, payment_id, key="tx-balances-run")
+    today = datetime.now(UTC).date()
+    # Paid last week but posted today: the statement counts it in the period it lists it under.
+    with pg_session_factory() as session:
+        session.get(SalaryPayment, payment_id).paid_at = datetime.now(UTC) - timedelta(days=7)
+        session.commit()
+
+    def balances(first: date, last: date) -> dict[str, int]:
+        response = client.get(
+            f"{BASE}/statement",
+            headers=headers,
+            params={"from": first.isoformat(), "to": last.isoformat()},
+        )
+        assert response.status_code == 200, response.text
+        figures = {
+            key.removeprefix("# "): int(value)
+            for key, _, value in (line.partition(",") for line in response.text.splitlines())
+            if key.startswith("# ") and "_balance" in key or key.startswith("# salary_account_")
+        }
+        assert figures["closing_salary_balance_kobo"] == (
+            figures["opening_salary_balance_kobo"]
+            + figures["salary_account_credits_kobo"]
+            - figures["salary_account_debits_kobo"]
+        )
+        return figures
+
+    before = balances(today - timedelta(days=30), today - timedelta(days=8))
+    assert set(before.values()) == {0}
+    paid = balances(today - timedelta(days=7), today - timedelta(days=1))
+    assert paid["opening_salary_balance_kobo"] == 0
+    assert paid["salary_account_credits_kobo"] == 100_000
+    assert paid["closing_salary_balance_kobo"] == 100_000
+    split = balances(today, today)
+    assert split["opening_salary_balance_kobo"] == paid["closing_salary_balance_kobo"]
+    assert split["salary_account_debits_kobo"] == 25_000
+    assert split["closing_salary_balance_kobo"] == 75_000
+    assert split["opening_wallet_balance_kobo"] == 0
+    assert split["closing_wallet_balance_kobo"] == 25_000
+    current = client.get("/api/v1/salary-account/balance", headers=headers).json()
+    assert current["balance_kobo"] == split["closing_salary_balance_kobo"]

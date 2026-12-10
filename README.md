@@ -351,7 +351,12 @@ is written to `audit_logs`.
 balances, remaining salary and next expected salary date in integer kobo, from one consistent
 database snapshot. Totals are all-time. Failed and reversed payouts are not counted as paid, and
 `salary_received = allocated + pending_payouts + remaining_salary - wallet_returned`. It needs a
-verified email.
+verified email. It also returns the salary account details, the five newest splits and
+transactions, setup `prompts`, `run_now` (what a split preview would offer) and
+`salary_awaited_since` (an expected salary date that passed with no salary).
+
+`GET /transactions/statement` (CSV or PDF) carries opening and closing balances of the salary
+account and of all wallets for the period, and the money into and out of the salary account.
 
 State-changing money routes (`run-now`, `move-to-salary`) require an `Idempotency-Key` header.
 Repeating a request with the same key never repeats the effect.

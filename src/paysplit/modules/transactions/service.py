@@ -18,7 +18,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from paysplit.common.errors import BadRequestError, ConflictError, NotFoundError
-from paysplit.modules.ledger.models import LedgerTransaction
+from paysplit.modules.ledger.models import LedgerAccount, LedgerEntry, LedgerTransaction
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.splits.models import (
     AWAITING_APPROVAL_REASON,
@@ -480,6 +480,53 @@ def statement_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
     }
 
 
+def statement_balances(
+    session: Session, *, user_id: UUID, date_from: date, date_to: date
+) -> dict[str, int]:
+    """Opening and closing balances of the salary account and of all wallets, from the ledger.
+
+    A pay-in counts on the date it was paid, which is the date the statement lists it under;
+    everything else counts when it was posted. Salary credits and debits are every movement on
+    the account, including payouts still processing and money returned by failed ones, so that
+    opening + credits - debits == closing.
+    """
+    start = datetime.combine(date_from, time.min, UTC)
+    end = datetime.combine(date_to + timedelta(days=1), time.min, UTC)
+    moved_at = func.coalesce(SalaryPayment.paid_at, LedgerTransaction.created_at)
+    amount = LedgerEntry.signed_amount
+    rows = session.execute(
+        select(
+            LedgerAccount.account_type,
+            func.coalesce(func.sum(amount).filter(moved_at < start), 0),
+            func.coalesce(func.sum(amount).filter(moved_at >= start, amount > 0), 0),
+            func.coalesce(func.sum(amount).filter(moved_at >= start, amount < 0), 0),
+        )
+        .select_from(LedgerEntry)
+        .join(LedgerAccount, LedgerAccount.id == LedgerEntry.account_id)
+        .join(LedgerTransaction, LedgerTransaction.id == LedgerEntry.transaction_id)
+        .outerjoin(SalaryPayment, SalaryPayment.ledger_transaction_id == LedgerTransaction.id)
+        .where(
+            LedgerAccount.user_id == user_id,
+            LedgerAccount.account_type.in_(("salary", "wallet")),
+            moved_at < end,
+        )
+        .group_by(LedgerAccount.account_type)
+    )
+    figures = {
+        kind: (int(opening), int(credits), -int(debits)) for kind, opening, credits, debits in rows
+    }
+    opening, credits, debits = figures.get("salary", (0, 0, 0))
+    wallet_opening, wallet_credits, wallet_debits = figures.get("wallet", (0, 0, 0))
+    return {
+        "opening_salary_balance_kobo": opening,
+        "salary_account_credits_kobo": credits,
+        "salary_account_debits_kobo": debits,
+        "closing_salary_balance_kobo": opening + credits - debits,
+        "opening_wallet_balance_kobo": wallet_opening,
+        "closing_wallet_balance_kobo": wallet_opening + wallet_credits - wallet_debits,
+    }
+
+
 def _csv_cell(value: Any) -> str:
     text = "" if value is None else str(value)
     # Neutralise spreadsheet formula injection from user-controlled names.
@@ -508,6 +555,9 @@ def statement_csv(
             ]
         )  # fmt: skip
     writer.writerow([])
+    balances = statement_balances(session, user_id=user_id, date_from=date_from, date_to=date_to)
+    for key, value in balances.items():
+        writer.writerow([f"# {key}", value])
     for key, value in statement_totals(rows).items():
         writer.writerow([f"# total_{key}", value])
     return buffer.getvalue().encode("utf-8"), f"statement-{date_from}-to-{date_to}.csv"
@@ -518,8 +568,22 @@ def statement_pdf(
 ) -> tuple[bytes, str]:
     rows = _statement_rows(session, user_id=user_id, date_from=date_from, date_to=date_to)
     totals = statement_totals(rows)
+    balances = statement_balances(session, user_id=user_id, date_from=date_from, date_to=date_to)
     lines = [f"Period: {date_from} to {date_to}", f"Transactions: {totals['transaction_count']}"]
     lines += [
+        f"{label}: {_fmt_naira(balances[key])}"
+        for label, key in (
+            ("Salary account opening balance", "opening_salary_balance_kobo"),
+            ("Money into salary account", "salary_account_credits_kobo"),
+            ("Money out of salary account", "salary_account_debits_kobo"),
+            ("Salary account closing balance", "closing_salary_balance_kobo"),
+            ("Wallets opening balance", "opening_wallet_balance_kobo"),
+            ("Wallets closing balance", "closing_wallet_balance_kobo"),
+        )
+    ]
+    lines += [
+        "Money in and out includes payouts still processing and returns of failed payouts.",
+        "",
         f"Salary received: {_fmt_naira(totals['salary_received_kobo'])}",
         f"Allocated to wallets: {_fmt_naira(totals['wallet_allocations_kobo'])}",
         f"Sent to beneficiaries: {_fmt_naira(totals['beneficiary_transfers_kobo'])}",

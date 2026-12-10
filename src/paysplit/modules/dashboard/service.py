@@ -5,24 +5,36 @@ accounts. All totals cover the account's whole life, so that:
 
     salary_received == allocated + pending_payouts + remaining_salary - wallet_returned
     total_wallet_balance == wallet_allocated - wallet_returned
+
+It also says what the user still has to set up, whether Run Now has anything to do, and whether
+an expected salary has not arrived.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
-from paysplit.common.errors import NotFoundError
+from paysplit.common.errors import ConflictError, NotFoundError
 from paysplit.common.schemas import BaseResponse
 from paysplit.modules.auth.models import User
 from paysplit.modules.collection_accounts import service as collection_service
+from paysplit.modules.collection_accounts.schemas import SalaryAccountResponse
+from paysplit.modules.kyc import service as kyc_service
 from paysplit.modules.ledger.models import LedgerAccount
-from paysplit.modules.transactions.service import type_totals
+from paysplit.modules.rules.models import SplitRule
+from paysplit.modules.salary.models import SalaryPayment
+from paysplit.modules.splits import service as splits_service
+from paysplit.modules.splits.router import ExecutionSummary
+from paysplit.modules.transactions.router import TransactionSummary
+from paysplit.modules.transactions.service import list_transactions, type_totals
 from paysplit.modules.users import service as users_service
+from paysplit.modules.users.schemas import ProfileResponse
 from paysplit.modules.wallets.models import Wallet
 
 
@@ -31,6 +43,34 @@ class DashboardWallet(BaseResponse):
     name: str
     category: str
     balance_kobo: int
+
+
+RECENT_ITEMS = 5
+
+
+class DashboardSalaryAccount(BaseResponse):
+    status: str
+    account_number: str | None
+    bank_name: str | None
+    account_name: str | None
+    retry_allowed: bool
+
+
+class DashboardPrompt(BaseResponse):
+    code: str = Field(
+        description="complete_profile, verify_identity, set_up_salary_account, "
+        "salary_account_pending, create_split_rule or set_expected_salary_day"
+    )
+    message: str
+
+
+class DashboardRunNow(BaseResponse):
+    """What POST /splits/preview would offer right now."""
+
+    available: bool
+    source: str | None = Field(description="salary or balance; null when there is nothing to split")
+    amount_kobo: int = Field(description="Salary payment or leftover balance that would be split")
+    blockers: list[str] = Field(description="Why Run Now is not available")
 
 
 class DashboardResponse(BaseResponse):
@@ -50,6 +90,14 @@ class DashboardResponse(BaseResponse):
     wallets: list[DashboardWallet] = Field(description="Wallets that are not archived")
     expected_salary_day: int | None
     next_expected_salary_date: date | None
+    salary_awaited_since: date | None = Field(
+        description="The latest expected salary date, when no salary has arrived for it"
+    )
+    salary_account: DashboardSalaryAccount | None
+    run_now: DashboardRunNow
+    prompts: list[DashboardPrompt] = Field(description="Setup the user still has to do")
+    recent_splits: list[ExecutionSummary] = Field(description="Newest first")
+    recent_transactions: list[TransactionSummary] = Field(description="Newest first")
 
 
 def _remaining_salary(session: Session, user: User) -> int:
@@ -57,6 +105,91 @@ def _remaining_salary(session: Session, user: User) -> int:
         return collection_service.get_salary_balance(session, user=user).balance_kobo
     except NotFoundError:
         return 0  # No salary account yet.
+
+
+def _salary_account(session: Session, user: User) -> SalaryAccountResponse | None:
+    try:
+        return collection_service.get_collection_account(session, user=user)
+    except NotFoundError:
+        return None
+
+
+def _awaited_since(
+    session: Session,
+    user: User,
+    profile: ProfileResponse | None,
+    account: SalaryAccountResponse | None,
+) -> date | None:
+    """The expected date that passed without salary, or None.
+
+    A payment counts for the expected date nearest to it, so an early salary is not reported as
+    missing and last month's late one does not hide this month's. Nothing is awaited from before
+    the account that receives it existed.
+    """
+    if profile is None or profile.expected_salary_day is None:
+        return None
+    if account is None or account.status != "active":
+        return None
+    day = profile.expected_salary_day
+    expected = users_service.last_expected_salary_date(day, users_service.lagos_today())
+    lagos = ZoneInfo("Africa/Lagos")
+    if expected < account.created_at.astimezone(lagos).date():
+        return None
+    previous = users_service.last_expected_salary_date(day, expected - timedelta(days=1))
+    first_day = previous + (expected - previous) // 2 + timedelta(days=1)
+    arrived = session.scalar(
+        select(
+            exists().where(
+                SalaryPayment.user_id == user.id,
+                SalaryPayment.status == "credited",
+                SalaryPayment.paid_at >= datetime.combine(first_day, time.min, lagos),
+            )
+        )
+    )
+    return None if arrived else expected
+
+
+def _run_now(session: Session, user: User) -> DashboardRunNow:
+    try:
+        preview = splits_service.preview_split(session, owner_id=user.id)
+    except ConflictError as exc:
+        return DashboardRunNow(available=False, source=None, amount_kobo=0, blockers=[exc.code])
+    return DashboardRunNow(
+        available=not preview["blockers"],
+        source=preview["source"],
+        amount_kobo=preview["base_amount_kobo"],
+        blockers=preview["blockers"],
+    )
+
+
+def _prompts(
+    session: Session,
+    user: User,
+    profile: ProfileResponse | None,
+    account: SalaryAccountResponse | None,
+) -> list[DashboardPrompt]:
+    prompts: list[tuple[str, str]] = []
+    if profile is None:
+        prompts.append(("complete_profile", "Add your country and phone number."))
+    kyc = kyc_service.get_status(session, user=user)
+    if kyc.overall_status != "approved":
+        message = {
+            "await_verification": "Your identity check is being reviewed.",
+            "restart_kyc": "Your identity check did not pass. Start it again.",
+        }.get(kyc.next_action, "Verify your identity to receive salary and split it.")
+        prompts.append(("verify_identity", message))
+    elif account is None or account.retry_allowed:
+        prompts.append(("set_up_salary_account", "Set up your salary account."))
+    elif account.status != "active":
+        prompts.append(("salary_account_pending", "Your salary account is not ready yet."))
+    has_rule = session.scalar(
+        select(exists().where(SplitRule.user_id == user.id, SplitRule.status == "active"))
+    )
+    if not has_rule:
+        prompts.append(("create_split_rule", "Create and activate a split rule."))
+    if profile is not None and profile.expected_salary_day is None:
+        prompts.append(("set_expected_salary_day", "Set the day you expect your salary."))
+    return [DashboardPrompt(code=code, message=message) for code, message in prompts]
 
 
 def get_dashboard(session: Session, *, user: User) -> DashboardResponse:
@@ -73,6 +206,9 @@ def get_dashboard(session: Session, *, user: User) -> DashboardResponse:
         )
     ]
     profile = users_service.get_me(session, user=user).profile
+    account = _salary_account(session, user)
+    recent_splits = splits_service.list_executions(session, owner_id=user.id, limit=RECENT_ITEMS)
+    recent = list_transactions(session, user_id=user.id, limit=RECENT_ITEMS)
     return DashboardResponse(
         salary_received_kobo=totals.get(("salary_received", "success"), 0),
         allocated_kobo=wallet_allocated + beneficiary_paid,
@@ -86,4 +222,14 @@ def get_dashboard(session: Session, *, user: User) -> DashboardResponse:
         wallets=wallets,
         expected_salary_day=profile.expected_salary_day if profile else None,
         next_expected_salary_date=profile.next_expected_salary_date if profile else None,
+        salary_awaited_since=_awaited_since(session, user, profile, account),
+        salary_account=(
+            DashboardSalaryAccount.model_validate(account, from_attributes=True)
+            if account
+            else None
+        ),
+        run_now=_run_now(session, user),
+        prompts=_prompts(session, user, profile, account),
+        recent_splits=recent_splits["items"],
+        recent_transactions=recent["items"],
     )

@@ -29,7 +29,8 @@ def _get_profile(session: Session, user_id: object) -> UserProfile | None:
     return session.scalars(select(UserProfile).where(UserProfile.user_id == user_id)).first()
 
 
-def _today() -> date:
+def lagos_today() -> date:
+    """Salary dates are calendar days in Lagos."""
     return datetime.now(ZoneInfo("Africa/Lagos")).date()
 
 
@@ -37,7 +38,7 @@ def _profile_response(profile: UserProfile) -> ProfileResponse:
     response = ProfileResponse.model_validate(profile)
     if profile.expected_salary_day is not None:
         response.next_expected_salary_date = _next_salary_date(
-            profile.expected_salary_day, _today()
+            profile.expected_salary_day, lagos_today()
         )
     return response
 
@@ -170,6 +171,15 @@ def _next_salary_date(day: int, today: date) -> date:
     return next_month.replace(day=min(day, monthrange(next_month.year, next_month.month)[1]))
 
 
+def last_expected_salary_date(day: int, on: date) -> date:
+    """The latest expected salary date that is not after ``on``."""
+    in_month = date(on.year, on.month, min(day, monthrange(on.year, on.month)[1]))
+    if in_month <= on:
+        return in_month
+    previous = date(on.year, on.month, 1) - timedelta(days=1)
+    return previous.replace(day=min(day, previous.day))
+
+
 def set_expected_salary_day(
     session: Session,
     *,
@@ -202,5 +212,5 @@ def set_expected_salary_day(
     session.commit()
     return ExpectedSalaryDayResponse(
         expected_salary_day=day,
-        next_expected_salary_date=_next_salary_date(day, _today()),
+        next_expected_salary_date=_next_salary_date(day, lagos_today()),
     )

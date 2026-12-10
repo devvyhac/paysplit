@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 
+import pytest
 from sqlalchemy import func, select
 from tests.integration.test_mock_transfers import _run_with_beneficiary
 from tests.integration.test_money_event_emails import _Outbox, _transfers, _work
 from tests.integration.test_salary_collection import _auth_headers, _create_user
-from tests.integration.test_split_execution import split_api  # noqa: F401
+from tests.integration.test_split_execution import _prepare, split_api  # noqa: F401
 
 from paysplit.adapters.payment.port import PayInWebhookEvent, TransferOutcomeEvent
 from paysplit.adapters.payment.simulator import SimulatedPaymentAdapter
@@ -17,6 +18,8 @@ from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.dashboard import service as dashboard_service
 from paysplit.modules.ledger.models import LedgerAccount, LedgerEntry, LedgerTransaction
 from paysplit.modules.salary.models import SalaryPayment
+from paysplit.modules.users import service as users_service
+from paysplit.modules.users.models import UserProfile
 from paysplit.modules.wallets.models import Wallet
 from paysplit.modules.webhooks.service import ingest_payment_event, ingest_transfer_outcome
 
@@ -261,3 +264,131 @@ def test_dashboard_is_owner_only_and_empty_before_any_money(
     unverified = client.get(URL, headers=other_headers)
     assert unverified.status_code == 403
     assert unverified.json()["error"]["code"] == "EMAIL_NOT_VERIFIED"
+
+
+def test_dashboard_prompts_run_now_account_and_recent_activity(
+    split_api,  # noqa: F811
+    pg_session_factory,
+):
+    client, user, headers, settings = split_api
+    newcomer = _create_user(
+        pg_session_factory, email="dashboard-new@example.test", kyc_approved=False
+    )
+    newcomer_headers = _auth_headers(newcomer, settings.JWT_SECRET)
+    empty = client.get(URL, headers=newcomer_headers).json()
+    assert [p["code"] for p in empty["prompts"]] == [
+        "verify_identity",
+        "create_split_rule",
+        "set_expected_salary_day",
+    ]
+    with pg_session_factory() as session:
+        session.delete(
+            session.scalar(select(UserProfile).where(UserProfile.user_id == newcomer.id))
+        )
+        session.commit()
+    unprofiled = client.get(URL, headers=newcomer_headers).json()
+    assert [p["code"] for p in unprofiled["prompts"]][:2] == ["complete_profile", "verify_identity"]
+    approved = _create_user(pg_session_factory, email="dashboard-approved@example.test")
+    body = client.get(URL, headers=_auth_headers(approved, settings.JWT_SECRET)).json()
+    assert body["prompts"][0]["code"] == "set_up_salary_account"
+    assert empty["salary_account"] is None
+    assert empty["recent_splits"] == empty["recent_transactions"] == []
+    assert empty["run_now"] == {
+        "available": False,
+        "source": None,
+        "amount_kobo": 0,
+        "blockers": ["NO_UNSPLIT_PAYMENT"],
+    }
+
+    _prepare(split_api, pg_session_factory, "dash-waiting")
+    body = client.get(URL, headers=headers).json()
+    assert body["salary_account"]["status"] == "active"
+    assert body["salary_account"]["account_number"]
+    assert body["run_now"] == {
+        "available": True,
+        "source": "salary",
+        "amount_kobo": 100_000,
+        "blockers": [],
+    }
+    assert "create_split_rule" not in [p["code"] for p in body["prompts"]]
+    assert [t["type"] for t in body["recent_transactions"]] == ["salary_received"]
+
+    run = client.post(
+        "/api/v1/splits/run-now",
+        headers=headers | {"Idempotency-Key": "dash-waiting-run"},
+        json={
+            "salary_payment_id": _payment_id(pg_session_factory, "dash-waiting"),
+            "confirm": True,
+        },
+    )
+    assert run.status_code == 200, run.text
+    body = client.get(URL, headers=headers).json()
+    # The leftover balance can still be split.
+    assert (body["run_now"]["source"], body["run_now"]["amount_kobo"]) == ("balance", 75_000)
+    assert body["run_now"]["available"] is True
+    assert [s["id"] for s in body["recent_splits"]] == [run.json()["execution"]["id"]]
+    assert {t["type"] for t in body["recent_transactions"]} == {
+        "salary_received",
+        "wallet_allocation",
+    }
+
+
+@pytest.mark.parametrize(
+    ("today", "paid", "awaited"),
+    [
+        # Nothing paid: awaited from the expected day on, until the next one replaces it.
+        (date(2030, 3, 24), None, date(2030, 2, 25)),
+        (date(2030, 3, 25), None, date(2030, 3, 25)),
+        (date(2030, 4, 2), None, date(2030, 3, 25)),
+        # A few days early or late is this month's salary.
+        (date(2030, 3, 26), date(2030, 3, 20), None),
+        (date(2030, 4, 2), date(2030, 4, 1), None),
+        # Last month's late salary does not stand in for this month's.
+        (date(2030, 3, 26), date(2030, 2, 28), date(2030, 3, 25)),
+    ],
+)
+def test_dashboard_says_when_salary_is_still_awaited(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    monkeypatch,
+    today,
+    paid,
+    awaited,
+):
+    client, user, headers, _settings = split_api
+    _prepare(split_api, pg_session_factory, "dash-awaited")
+    saved = client.put(
+        "/api/v1/me/profile",
+        headers=headers,
+        json={"country": "NG", "phone": "+2348012345678", "expected_salary_day": 25},
+    )
+    assert saved.status_code == 200, saved.text
+    with pg_session_factory() as session:
+        session.scalar(
+            select(CollectionAccount).where(CollectionAccount.user_id == user.id)
+        ).created_at = datetime(2030, 1, 1, tzinfo=UTC)
+        payment = session.scalar(
+            select(SalaryPayment).where(SalaryPayment.provider_reference == "dash-awaited")
+        )
+        payment.paid_at = datetime.combine(paid or date(2029, 12, 25), time(12), UTC)
+        session.commit()
+    monkeypatch.setattr(users_service, "lagos_today", lambda: today)
+
+    body = client.get(URL, headers=headers).json()
+    assert body["salary_awaited_since"] == (awaited.isoformat() if awaited else None)
+
+
+def test_nothing_is_awaited_from_before_the_salary_account_existed(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    monkeypatch,
+):
+    client, _user, headers, _settings = split_api
+    _prepare(split_api, pg_session_factory, "dash-new-account")
+    client.put(
+        "/api/v1/me/profile",
+        headers=headers,
+        json={"country": "NG", "phone": "+2348012345678", "expected_salary_day": 1},
+    )
+    monkeypatch.setattr(users_service, "lagos_today", lambda: date(2020, 1, 15))
+    assert client.get(URL, headers=headers).json()["salary_awaited_since"] is None

@@ -79,6 +79,7 @@ def _authenticated_user(
         "/api/v1/splits/preview",
         "/api/v1/me/export",
         "/api/v1/dashboard",
+        "/api/v1/transactions/statement",
     ):
         # These read several related rows and promise one consistent view.
         # Do this before the authentication SELECT starts the request transaction.
