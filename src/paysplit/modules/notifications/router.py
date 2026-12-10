@@ -24,7 +24,14 @@ class NotificationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    type: Literal["salary_received", "payout_succeeded", "payout_failed", "payout_reversed"]
+    type: Literal[
+        "salary_received",
+        "payout_succeeded",
+        "payout_failed",
+        "payout_reversed",
+        "split_partial",
+        "split_skipped",
+    ]
     amount_kobo: int
     currency: str
     transaction_id: str

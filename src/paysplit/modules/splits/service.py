@@ -21,7 +21,7 @@ from paysplit.common.errors import ConflictError, ForbiddenError, NotFoundError
 from paysplit.core.kyc_types import RestrictedActionKind
 from paysplit.core.ledger_rules import plan_wallet_allocation
 from paysplit.core.money import Money
-from paysplit.core.split_engine import SplitRuleInput, plan_split
+from paysplit.core.split_engine import SpendLimits, SplitRuleInput, plan_split
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.auth.models import User
 from paysplit.modules.beneficiaries.models import Beneficiary
@@ -29,6 +29,7 @@ from paysplit.modules.collection_accounts.models import CollectionAccount
 from paysplit.modules.kyc import service as kyc_service
 from paysplit.modules.ledger import service as ledger_service
 from paysplit.modules.ledger.models import LedgerAccount, LedgerEntry, LedgerTransaction
+from paysplit.modules.notifications import money_events
 from paysplit.modules.rules.models import SplitRule
 from paysplit.modules.salary.models import SalaryPayment
 from paysplit.modules.splits.models import (
@@ -236,57 +237,24 @@ def _usage(
     return daily, monthly
 
 
-def _assert_within_limits(
-    session: Session,
-    user: User,
-    plan: Any,
-    records: dict[UUID, tuple[SplitRule, Any]],
-    now: datetime,
-    *,
-    for_update: bool = False,
-) -> None:
-    """Per-transfer, daily and monthly tier limits over the whole plan, in priority order."""
-    daily, monthly = _usage(session, user.id, now)
-    for decision in plan.items:
-        amount = decision.allocated_kobo
-        if not amount:
-            continue
-        try:
-            kyc_service.assert_can_disburse(
-                session,
-                user,
-                amount,
-                RestrictedActionKind.BENEFICIARY_PAYOUT
-                if decision.rule.destination_type == "beneficiary"
-                else RestrictedActionKind.SPLIT_EXECUTION,
-                daily_spent_kobo=daily,
-                monthly_spent_kobo=monthly,
-                for_update=for_update,
-            )
-        except ForbiddenError as exc:
-            if exc.code == "TIER_LIMIT_EXCEEDED":
-                rule = records[decision.rule.id][0]
-                exc.message = (
-                    f"{rule.name} (NGN {amount // 100:,}.{amount % 100:02d}): {exc.message}"
-                )
-            raise
-        daily += amount
-        monthly += amount
+def _spend_limits(session: Session, user: User, now: datetime) -> SpendLimits | None:
+    """What the owner's tier still allows, or None when they may not disburse at all.
 
-
-def _limit_message(
-    session: Session,
-    user: User,
-    plan: Any,
-    records: dict[UUID, tuple[SplitRule, Any]],
-) -> str | None:
+    Callers refuse or block an ineligible owner themselves.
+    """
     try:
-        _assert_within_limits(session, user, plan, records, datetime.now(UTC))
-    except ForbiddenError as exc:
-        if exc.code == "TIER_LIMIT_EXCEEDED":
-            return exc.message
-        raise
-    return None
+        verification = kyc_service.assert_kyc_approved(session, user, action="split_execution")
+    except ForbiddenError:
+        return None
+    limit = kyc_service.tier_limit(session, verification.tier)
+    if limit is None:
+        return SpendLimits(0, 0, 0)
+    daily, monthly = _usage(session, user.id, now)
+    return SpendLimits(
+        per_transfer_cap_kobo=limit.per_transfer_cap_kobo,
+        daily_remaining_kobo=limit.daily_cap_kobo - daily,
+        monthly_remaining_kobo=limit.monthly_cap_kobo - monthly,
+    )
 
 
 def _gate_blockers(session: Session, user: User, amount: int) -> list[str]:
@@ -427,8 +395,11 @@ def _preview_balance(session: Session, user: User) -> dict[str, Any]:
         )
     rules, records, available, blockers = _account_inputs(session, account, total_kobo=balance)
     blockers.extend(_gate_blockers(session, user, available))
-    plan = plan_split(balance, available, rules)
-    result = _preview_result(session, user, plan, records, blockers, _expected_provenance(session))
+    plan = plan_split(balance, available, rules, _spend_limits(session, user, datetime.now(UTC)))
+    # A balance run that pays nothing would change nothing, so it is refused, not recorded.
+    if not any(decision.allocated_kobo > 0 for decision in plan.items):
+        blockers.append("NO_ALLOCATIONS")
+    result = _preview_result(session, plan, records, blockers, _expected_provenance(session))
     return result | {
         "source": "balance",
         "salary_payment_id": None,
@@ -443,20 +414,12 @@ def _preview_balance(session: Session, user: User) -> dict[str, Any]:
 
 def _preview_result(
     session: Session,
-    user: User,
     plan: Any,
     records: dict[UUID, tuple[SplitRule, Any]],
     blockers: list[str],
     provenance: str,
 ) -> dict[str, Any]:
     """The items, remainder and blockers common to both kinds of preview."""
-    limit_message = None
-    if not any(decision.allocated_kobo > 0 for decision in plan.items):
-        blockers.append("NO_ALLOCATIONS")
-    if not {"ACCOUNT_INACTIVE", "KYC_REQUIRED"}.intersection(blockers):
-        limit_message = _limit_message(session, user, plan, records)
-        if limit_message:
-            blockers.append("TIER_LIMIT_EXCEEDED")
     if (
         provenance == "provider_verified"
         and not _paystack_payouts_configured()
@@ -467,7 +430,6 @@ def _preview_result(
         "remaining_kobo": plan.remaining_kobo,
         "items": _serialize(session, plan, records),
         "blockers": sorted(set(blockers)),
-        "limit_message": limit_message,
     }
 
 
@@ -508,8 +470,11 @@ def preview_split(
     rules, records, available, account_blockers = _inputs(session, anchor, total_kobo=base)
     blockers.extend(account_blockers)
     blockers.extend(_gate_blockers(session, user, available))
-    plan = plan_split(base, available, rules)
-    result = _preview_result(session, user, plan, records, blockers, expected_provenance)
+    plan = plan_split(base, available, rules, _spend_limits(session, user, datetime.now(UTC)))
+    # With active rules, a run that can pay none of them is still recorded as skipped items.
+    if not rules:
+        blockers.append("NO_ALLOCATIONS")
+    result = _preview_result(session, plan, records, blockers, expected_provenance)
     return result | {
         "source": "salary",
         "salary_payment_id": anchor.id,
@@ -609,11 +574,9 @@ def execute_split(
         if trigger == "automatic":
             return None
         raise ConflictError(code="NO_ALLOCATIONS", message="No active split rules are available.")
-    plan = plan_split(base, available, rules)
-    if not any(d.allocated_kobo > 0 for d in plan.items):
-        if trigger == "automatic":
-            return None
-        raise ConflictError(code="NO_ALLOCATIONS", message="No split rules can allocate funds.")
+    # Tier limits share a user-level serialization lock, including committed reserves.
+    now = datetime.now(UTC)
+    plan = plan_split(base, available, rules, _spend_limits(session, user, now))
     if (
         expected_provenance == "provider_verified"
         and not _paystack_payouts_configured()
@@ -625,14 +588,6 @@ def execute_split(
             code="PAYOUT_PROVIDER_UNAVAILABLE",
             message="Paystack payouts are not configured for verified-funds mode.",
         )
-    # Tier limits share a user-level serialization lock, including committed reserves.
-    now = datetime.now(UTC)
-    try:
-        _assert_within_limits(session, user, plan, records, now, for_update=True)
-    except ForbiddenError:
-        if trigger == "automatic":
-            return None
-        raise
     account = session.get(CollectionAccount, anchor.collection_account_id)
     assert account is not None
     return _record_execution(
@@ -709,7 +664,8 @@ def execute_balance_split(
     if readiness:
         raise ForbiddenError(code=readiness[0], message="The salary account is not active.")
     kyc_service.assert_kyc_approved(session, user, action="split_execution", for_update=True)
-    plan = plan_split(balance, available, rules)
+    now = datetime.now(UTC)
+    plan = plan_split(balance, available, rules, _spend_limits(session, user, now))
     if not any(d.allocated_kobo > 0 for d in plan.items):
         raise ConflictError(code="NO_ALLOCATIONS", message="No split rules can allocate funds.")
     provenance = _expected_provenance(session)
@@ -722,8 +678,6 @@ def execute_balance_split(
             code="PAYOUT_PROVIDER_UNAVAILABLE",
             message="Paystack payouts are not configured for verified-funds mode.",
         )
-    now = datetime.now(UTC)
-    _assert_within_limits(session, user, plan, records, now, for_update=True)
     return _record_execution(
         session,
         user=user,
@@ -781,8 +735,10 @@ def _record_execution(
             if any(
                 d.allocated_kobo and d.rule.destination_type == "beneficiary" for d in plan.items
             )
+            else "failed"
+            if not successful_count
             else "partially_completed"
-            if successful_count and skipped_count
+            if skipped_count
             else "successful"
         ),
         completed_at=(
@@ -883,6 +839,7 @@ def _record_execution(
             "funding_provenance": provenance,
         },
     )
+    money_events.split_rules_skipped(session, user=user, execution=execution)
     session.flush()
     return execution
 

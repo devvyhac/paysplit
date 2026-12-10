@@ -562,6 +562,11 @@ def assert_kyc_approved(
     return ver
 
 
+def tier_limit(session: Session, tier: str) -> TransactionLimit | None:
+    """The caps of a KYC tier; a tier without a row may not disburse anything."""
+    return session.scalars(select(TransactionLimit).where(TransactionLimit.tier == tier)).first()
+
+
 def assert_can_disburse(
     session: Session,
     user: User,
@@ -613,9 +618,7 @@ def assert_can_disburse(
             },
         )
 
-    limit = session.scalars(
-        select(TransactionLimit).where(TransactionLimit.tier == ver.tier)
-    ).first()
+    limit = tier_limit(session, ver.tier)
     per_transfer_cap = limit.per_transfer_cap_kobo if limit is not None else 0
     if limit is None or amount_kobo > per_transfer_cap:
         raise ForbiddenError(

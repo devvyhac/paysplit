@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from paysplit.core.split_engine import SplitRuleInput, plan_split
+from paysplit.core.split_engine import SpendLimits, SplitRuleInput, plan_split
 
 
 def rule(
@@ -79,3 +79,32 @@ def test_destination_and_zero_amount_skips_do_not_consume_balance():
     )
     assert [d.reason for d in result.items] == ["destination_unavailable", "zero_amount", None]
     assert result.remaining_kobo == 0
+
+
+@pytest.mark.parametrize(
+    ("limits", "reason"),
+    [
+        (SpendLimits(399, 10_000, 10_000), "per_transfer_limit"),
+        (SpendLimits(400, 499, 10_000), "daily_limit"),
+        (SpendLimits(400, 10_000, 499), "monthly_limit"),
+    ],
+)
+def test_a_rule_over_a_limit_is_skipped_without_using_it_up(limits, reason):
+    result = plan_split(
+        1_000,
+        1_000,
+        [
+            rule(1, priority=1, value=100),
+            rule(2, priority=2, value=400),
+            rule(3, priority=3, value=399),
+        ],
+        limits,
+    )
+    assert [item.reason for item in result.items] == [None, reason, None]
+    assert [item.allocated_kobo for item in result.items] == [100, 0, 399]
+    assert result.remaining_kobo == 501
+
+
+def test_a_rule_exactly_at_every_limit_is_paid():
+    result = plan_split(500, 500, [rule(1, priority=1, value=500)], SpendLimits(500, 500, 500))
+    assert result.items[0].allocated_kobo == 500

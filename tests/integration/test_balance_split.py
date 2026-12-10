@@ -441,31 +441,29 @@ def test_another_user_cannot_use_a_preview(split_api, pg_session_factory):  # no
 
 
 @pytest.mark.parametrize(
-    ("caps", "wording"),
+    ("caps", "reason"),
     [
-        ({"per_transfer_cap_kobo": 24_000}, "per-transfer"),
+        ({"per_transfer_cap_kobo": 24_000}, "per_transfer_limit"),
         # 25,000 was already spent today and this month by the salary run.
-        ({"daily_cap_kobo": 40_000}, "daily"),
-        ({"monthly_cap_kobo": 40_000}, "monthly"),
+        ({"daily_cap_kobo": 40_000}, "daily_limit"),
+        ({"monthly_cap_kobo": 40_000}, "monthly_limit"),
     ],
 )
-def test_limits_block_a_balance_run_with_a_message(
+def test_limits_skip_the_rule_of_a_balance_run(
     split_api,  # noqa: F811
     pg_session_factory,
     caps,
-    wording,
+    reason,
 ):
     client, user, headers, _settings = split_api
-    _split_salary(split_api, pg_session_factory, f"limit-{wording}")
+    _split_salary(split_api, pg_session_factory, reason)
     with _verified_limits(pg_session_factory, **caps):
         preview = _preview(client, headers)
-        assert preview["blockers"] == ["TIER_LIMIT_EXCEEDED"]
-        assert wording in preview["limit_message"]
-        assert "Emergency allocation" in preview["limit_message"]
-        run = _run(client, headers, preview["plan_token"], f"limit-{wording}")
-    assert run.status_code == 403, run.text
-    assert run.json()["error"]["code"] == "TIER_LIMIT_EXCEEDED"
-    assert wording in run.json()["error"]["message"]
+        assert preview["blockers"] == ["NO_ALLOCATIONS"]
+        assert [item["reason"] for item in preview["items"]] == [reason]
+        run = _run(client, headers, preview["plan_token"], reason)
+    assert run.status_code == 409, run.text
+    assert run.json()["error"]["code"] == "NO_ALLOCATIONS"
     assert _salary_balance(pg_session_factory, user.id) == 75_000
     assert _count(pg_session_factory, SplitExecution) == 1
 

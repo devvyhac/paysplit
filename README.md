@@ -63,7 +63,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 | Transfers | Outbox-driven dispatch, status reconciliation, transfer webhooks |
 | Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
 | Data export | Owner-only JSON download of the user's own data, account numbers masked |
-| Notifications | Email and in-app notification on salary received, successful payout, and failed or reversed payout |
+| Notifications | Email and in-app notification on salary received, successful payout, and failed or reversed payout; in-app when a split skips rules |
 | Operations | Audit log, rate limiting, health probes, admin inspection API, admin pay-in simulator |
 
 ## Requirements
@@ -222,6 +222,16 @@ With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
 
 There is no admin signup. See [Admin accounts](#admin-accounts).
 
+## Rules that are not paid
+
+Rules run in priority order. A rule that cannot be paid is skipped and the others still run. The
+item's `reason` is `insufficient_funds`, `per_transfer_limit`, `daily_limit`, `monthly_limit`,
+`destination_unavailable` or `zero_amount`. Preview and Run Now give the same result.
+
+A salary split that can pay no rule is still recorded, with status `failed` and every item
+`skipped`. The money stays in the salary account and can be split later as leftover balance. The
+owner gets a `split_skipped` notification, or `split_partial` when only some rules were skipped.
+
 ## Splitting the leftover balance
 
 `POST /splits/preview` with `{}` covers all unsplit salary. When there is none, it plans over the
@@ -238,7 +248,7 @@ Confirm with `POST /splits/run-now`, an `Idempotency-Key` and
 - Repeating a request with the same key and token returns the same run. The same key with another
   token returns `409 IDEMPOTENCY_CONFLICT`.
 - KYC, account and per-transfer, daily and monthly limits are checked as for a salary split. A
-  limit shows in the preview as the `TIER_LIMIT_EXCEEDED` blocker with `limit_message`.
+  balance run that can pay no rule is refused with `NO_ALLOCATIONS` and nothing is recorded.
 - Only a confirmed run does this. Automatic splitting still acts on incoming salary only.
 
 ## Admin accounts

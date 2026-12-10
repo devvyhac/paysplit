@@ -60,7 +60,6 @@ class SplitResponse(BaseModel):
     source: str
     salary_payment_id: UUID | None
     plan_token: str | None = None
-    limit_message: str | None = None
     currency: str
     payment_count: int | None = None
     base_amount_kobo: int

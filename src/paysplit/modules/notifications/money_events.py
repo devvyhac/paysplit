@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from paysplit.adapters.payment.port import MOCK_TRANSFER_ID_PREFIX
@@ -20,7 +21,11 @@ from paysplit.worker import JOB_TYPE_SEND_EMAIL, enqueue_job
 
 if TYPE_CHECKING:
     from paysplit.modules.salary.models import SalaryPayment
-    from paysplit.modules.splits.models import BeneficiaryTransfer, SplitExecutionItem
+    from paysplit.modules.splits.models import (
+        BeneficiaryTransfer,
+        SplitExecution,
+        SplitExecutionItem,
+    )
 
 
 def _enqueue_email(
@@ -97,6 +102,46 @@ def salary_received(session: Session, *, payment: SalaryPayment) -> None:
             amount=Money(payment.amount_kobo, payment.currency),
             paid_at=payment.paid_at,
         ),
+    )
+
+
+def split_rules_skipped(session: Session, *, user: User, execution: SplitExecution) -> None:
+    """Tell the owner when a new split run left a rule unpaid. Does nothing otherwise."""
+    from paysplit.modules.splits.models import SplitExecutionItem
+
+    session.flush()
+    items = list(
+        session.scalars(
+            select(SplitExecutionItem)
+            .where(SplitExecutionItem.execution_id == execution.id)
+            .order_by(SplitExecutionItem.ordinal)
+        )
+    )
+    # A rule that works out to zero had nothing to pay, so it is not worth reporting.
+    unpaid = sum(item.requested_kobo for item in items if item.status == "skipped")
+    if not unpaid:
+        return
+    paid = next((item for item in items if item.allocated_kobo), None)
+    if paid is None:
+        # Nothing was paid: report the money that is still in the salary account.
+        type_, amount = "split_skipped", execution.remaining_kobo
+    else:
+        type_, amount = "split_partial", unpaid
+    if execution.salary_payment_id is not None:
+        transaction_id = f"salary-{execution.salary_payment_id}"
+    else:
+        # A balance run is only recorded when it pays something, and has no salary to link to.
+        assert paid is not None
+        kind = "allocation" if paid.destination_type == "wallet" else "transfer"
+        transaction_id = f"{kind}-{paid.id}"
+    _notify(
+        session,
+        user=user,
+        type_=type_,
+        event_key=f"{type_}:{execution.id}",
+        amount_kobo=amount,
+        currency=execution.currency,
+        transaction_id=transaction_id,
     )
 
 

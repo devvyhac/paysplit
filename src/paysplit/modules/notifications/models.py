@@ -16,6 +16,8 @@ NOTIFICATION_TYPES: tuple[str, ...] = (
     "payout_succeeded",
     "payout_failed",
     "payout_reversed",
+    "split_partial",
+    "split_skipped",
 )
 
 
@@ -25,7 +27,8 @@ class Notification(Base):
     __tablename__ = "notifications"
     __table_args__ = (
         CheckConstraint(
-            "type IN ('salary_received', 'payout_succeeded', 'payout_failed', 'payout_reversed')",
+            "type IN ('salary_received', 'payout_succeeded', 'payout_failed', 'payout_reversed', "
+            "'split_partial', 'split_skipped')",
             name="ck_notifications_type",
         ),
         Index("ix_notifications_user_created", "user_id", "created_at"),

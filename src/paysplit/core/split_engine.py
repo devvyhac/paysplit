@@ -21,7 +21,17 @@ class SplitRuleInput:
     destination_available: bool = True
 
 
-SkipReason = Literal["destination_unavailable", "zero_amount", "insufficient_funds"]
+LimitReason = Literal["per_transfer_limit", "daily_limit", "monthly_limit"]
+SkipReason = Literal["destination_unavailable", "zero_amount", "insufficient_funds"] | LimitReason
+
+
+@dataclass(frozen=True, slots=True)
+class SpendLimits:
+    """Tier caps for one run. The daily and monthly figures are what is still unused."""
+
+    per_transfer_cap_kobo: int
+    daily_remaining_kobo: int
+    monthly_remaining_kobo: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,8 +54,13 @@ def plan_split(
     base_amount_kobo: int,
     available_amount_kobo: int,
     rules: list[SplitRuleInput] | tuple[SplitRuleInput, ...],
+    limits: SpendLimits | None = None,
 ) -> SplitPlan:
-    """Plan full-or-skip allocations using original salary as percentage base."""
+    """Plan full-or-skip allocations using original salary as percentage base.
+
+    A rule that would break a tier limit is skipped like an unaffordable one, so later rules
+    still run. Only allocated rules count against the daily and monthly caps.
+    """
     if (
         isinstance(base_amount_kobo, bool)
         or not isinstance(base_amount_kobo, int)
@@ -59,6 +74,7 @@ def plan_split(
     ):
         raise ValueError("available_amount_kobo must be a non-negative integer")
     remaining = available_amount_kobo
+    allocated = 0
     decisions: list[SplitDecision] = []
     for rule in sorted(rules, key=lambda r: (r.priority, r.created_at, r.id.int)):
         requested = (
@@ -71,9 +87,17 @@ def plan_split(
             reason = "zero_amount"
         elif requested > remaining:
             reason = "insufficient_funds"
+        elif limits is not None:
+            if requested > limits.per_transfer_cap_kobo:
+                reason = "per_transfer_limit"
+            elif allocated + requested > limits.daily_remaining_kobo:
+                reason = "daily_limit"
+            elif allocated + requested > limits.monthly_remaining_kobo:
+                reason = "monthly_limit"
         if reason:
             decisions.append(SplitDecision(rule, requested, remaining, 0, "skipped", reason))
         else:
             decisions.append(SplitDecision(rule, requested, remaining, requested, "allocate", None))
             remaining -= requested
+            allocated += requested
     return SplitPlan(tuple(decisions), remaining)
