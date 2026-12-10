@@ -1,4 +1,5 @@
 """Periodic reconciliation: ledger balances, abandoned jobs, stuck payouts and waiting salary.
+It also queues the monthly split summaries once a month has ended.
 
 Nothing here corrects a balance, moves money or calls a provider (the comparison with the
 provider's records is read on demand, see `provider_report`). Work is only reported or put on
@@ -20,6 +21,7 @@ from paysplit.common.logging import get_logger
 from paysplit.modules.audit import service as audit_service
 from paysplit.modules.audit.models import AuditLog
 from paysplit.modules.ledger.models import LedgerAccount, LedgerEntry
+from paysplit.modules.notifications.monthly_summary import queue_monthly_summaries
 
 # Also registers every table these models point at, so the standalone worker can flush them.
 from paysplit.modules.splits import service as split_service
@@ -60,6 +62,7 @@ class ReconciliationReport:
     dead_lettered_job_ids: list[uuid.UUID] = field(default_factory=list)
     requeued_transfer_ids: list[uuid.UUID] = field(default_factory=list)
     queued_payment_ids: list[uuid.UUID] = field(default_factory=list)
+    summary_user_ids: list[uuid.UUID] = field(default_factory=list)
 
 
 def find_balance_mismatches(session: Session) -> list[BalanceMismatch]:
@@ -257,6 +260,11 @@ def sweep_unsplit_salary(
         )
 
 
+def send_monthly_summaries(session: Session, report: ReconciliationReport) -> None:
+    """Queue last month's split summary emails; does nothing once that month is closed."""
+    report.summary_user_ids.extend(queue_monthly_summaries(session, now=datetime.now(UTC)))
+
+
 def reconcile(
     session_factory: sessionmaker[Session],
     *,
@@ -271,6 +279,7 @@ def reconcile(
         lambda session: requeue_transfers(session, report, lease=lease),
         lambda session: sweep_unsplit_salary(session, report, lease=lease),
         lambda session: check_balances(session, report),
+        lambda session: send_monthly_summaries(session, report),
     )
     for step in steps:
         try:

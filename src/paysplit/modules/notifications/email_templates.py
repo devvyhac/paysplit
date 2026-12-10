@@ -78,3 +78,29 @@ def render_payout_failed(
             f"Reference: {reference}",
         ],
     )
+
+
+def render_monthly_split_summary(
+    *,
+    first_name: str,
+    month: datetime,
+    wallets: Money | None,
+    paid: Money | None,
+    pending: Money | None,
+    returned: Money | None,
+    test_mode: bool,
+) -> tuple[str, str, str]:
+    name = month.strftime("%B %Y")
+    lines = [f"Here is what your splits did in {name}."]
+    for label, amount in (
+        ("Moved to your wallets", wallets),
+        ("Paid to your beneficiaries", paid),
+        ("Payouts still processing", pending),
+        ("Payouts failed or reversed (returned to your salary balance)", returned),
+    ):
+        if amount is not None:
+            lines.append(f"{label}: {format_amount(amount)}")
+    if test_mode:
+        lines.append("Some payouts were test-mode: no money reached a bank account for them.")
+    lines.append("You can turn this monthly summary off in your notification preferences.")
+    return _render(f"Your split summary for {name}", first_name, lines)

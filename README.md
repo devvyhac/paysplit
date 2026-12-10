@@ -64,7 +64,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 | Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
 | Balances and salary payments | `GET /api/v1/balances`; paginated `GET /api/v1/salary-payments` and `/{id}`, each showing the split that used the payment |
 | Data export | Owner-only JSON download of the user's own data, account numbers masked |
-| Notifications | Email and in-app notification on salary received, successful payout, failed or reversed payout, and identity verification result; in-app when a split completes or skips rules. The only email that can be turned off is the optional monthly split summary (preference stored; the summary is not sent yet) |
+| Notifications | Email and in-app notification on salary received, successful payout, failed or reversed payout, and identity verification result; in-app when a split completes or skips rules. A monthly split summary email is sent for each month with splits; it is the only email that can be turned off |
 | Operations | Audit log, rate limiting, health probes, admin inspection API, admin pay-in simulator |
 
 ## Requirements
@@ -136,6 +136,12 @@ At startup and every `RECONCILIATION_INTERVAL_SECONDS` (default 300) the worker:
 - queues a split for salary that is still waiting once its owner can be split: active user,
   approved KYC, active salary account and at least one active rule (see
   [catching up on waiting salary](#catching-up-on-waiting-salary)).
+
+The same pass queues the monthly split summary: after a calendar month (Africa/Lagos) ends, each
+active, verified user with splits in it and the summary left on gets one email. The month is then
+closed in `audit_logs` (`monthly_split_summary.month_closed`). The first run on a database closes
+the month just ended without sending, so a deployment never emails old summaries. No migration or
+setting is needed.
 
 `GET /api/v1/admin/reconciliation?from=&to=` compares pay-ins and transfers with Paystack's own
 records for the period (default the last 30 days, at most 92) and reports:
