@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import select
 from tests.integration.test_balance_split import (
     PREVIEW,
@@ -13,7 +14,11 @@ from tests.integration.test_balance_split import (
     _verified_limits,
 )
 from tests.integration.test_salary_collection import _StubEmailProvider
-from tests.integration.test_split_execution import _prepare, split_api  # noqa: F401
+from tests.integration.test_split_execution import (  # noqa: F401
+    _prepare,
+    _salary,
+    split_api,
+)
 
 from paysplit.modules.ledger.models import LedgerTransaction
 from paysplit.modules.notifications.models import Notification
@@ -167,3 +172,42 @@ def test_run_now_records_a_run_that_pays_nothing_once(
     assert _count(pg_session_factory, SplitExecution) == 1
     assert _salary_balance(pg_session_factory, user.id) == 100_000
     assert len(_split_notifications(pg_session_factory)) == 1
+
+
+@pytest.mark.parametrize(
+    ("cap", "reason"),
+    [("daily_cap_kobo", "daily_limit"), ("monthly_cap_kobo", "monthly_limit")],
+)
+@pytest.mark.parametrize("trigger", ["automatic", "manual"])
+def test_limits_accumulate_across_the_runs_of_separate_payments(
+    split_api,  # noqa: F811
+    pg_session_factory,
+    trigger,
+    cap,
+    reason,
+):
+    client, user, headers, _settings = split_api
+    _wallet_id, first = _prepare(split_api, pg_session_factory, "accumulate-one")
+    second = _salary(client, headers, pg_session_factory, "accumulate-two", 100_000)
+
+    # Room for one 25,000 allocation, not two.
+    with _verified_limits(pg_session_factory, **{cap: 40_000}):
+        if trigger == "automatic":
+            run_once(pg_session_factory, _StubEmailProvider(), batch_size=20)
+        else:
+            for payment_id in (first, second):
+                response = client.post(
+                    RUN,
+                    headers=headers | {"Idempotency-Key": f"accumulate-{payment_id}"},
+                    json={"salary_payment_id": str(payment_id), "confirm": True},
+                )
+                assert response.status_code == 200, response.text
+
+    listing = client.get("/api/v1/splits", headers=headers).json()
+    assert [run["salary_payment_id"] for run in listing["items"]] == [str(second), str(first)]
+    outcomes = [
+        _outcome(client.get(f"/api/v1/splits/{run['id']}", headers=headers).json())
+        for run in listing["items"]
+    ]
+    assert outcomes == [[(0, reason)], [(25_000, None)]]
+    assert _salary_balance(pg_session_factory, user.id) == 175_000

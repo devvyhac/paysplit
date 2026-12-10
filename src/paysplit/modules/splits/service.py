@@ -1,7 +1,9 @@
 """Split previews and idempotent execution.
 
-A run either covers every unsplit salary payment or, when there is none and the owner confirms
-a preview, the balance left in the salary account (``salary_payment_id`` is then NULL).
+Each salary payment is split on its own, oldest first: fixed rules apply once per payment and
+percentages are a share of that payment. When none is unsplit and the owner confirms a preview,
+a run covers the balance left in the salary account (``salary_payment_id`` is then NULL).
+Runs recorded before payments were split one by one may cover several of them.
 """
 
 from __future__ import annotations
@@ -41,6 +43,13 @@ from paysplit.modules.splits.models import (
 )
 from paysplit.modules.splits.transfers import reserve_beneficiary
 from paysplit.modules.wallets.models import Wallet
+
+
+def _older_payment_first() -> ConflictError:
+    return ConflictError(
+        code="OLDER_PAYMENT_FIRST",
+        message="An older salary payment is waiting to be split. Preview again to split it first.",
+    )
 
 
 def _payment(
@@ -436,7 +445,7 @@ def _preview_result(
 def preview_split(
     session: Session, *, owner_id: UUID, payment_id: UUID | None = None
 ) -> dict[str, Any]:
-    """Advisory plan over ALL of the owner's unsplit salary, or over the leftover balance."""
+    """Advisory plan for the oldest unsplit salary payment, or over the leftover balance."""
     if payment_id is not None:
         payment = _payment(session, payment_id, owner_id=owner_id, lock=False)
         if payment.status != "credited" or payment.ledger_transaction_id is None:
@@ -463,11 +472,12 @@ def preview_split(
     if not payments:
         blockers.append("FUNDING_MODE_MISMATCH")
         payments = candidates
-    for p in payments:
-        _verify_salary_credit(session, p)
-    anchor = payments[-1]
-    base = sum(p.amount_kobo for p in payments)
-    rules, records, available, account_blockers = _inputs(session, anchor, total_kobo=base)
+    payment = payments[0]
+    if payment_id is not None and payment_id != payment.id:
+        raise _older_payment_first()
+    _verify_salary_credit(session, payment)
+    base = payment.amount_kobo
+    rules, records, available, account_blockers = _inputs(session, payment, total_kobo=base)
     blockers.extend(account_blockers)
     blockers.extend(_gate_blockers(session, user, available))
     plan = plan_split(base, available, rules, _spend_limits(session, user, datetime.now(UTC)))
@@ -477,12 +487,14 @@ def preview_split(
     result = _preview_result(session, plan, records, blockers, expected_provenance)
     return result | {
         "source": "salary",
-        "salary_payment_id": anchor.id,
-        "currency": anchor.currency,
-        "payment_count": len(payments),
+        "salary_payment_id": payment.id,
+        "salary_paid_at": payment.paid_at,
+        "currency": payment.currency,
+        "payment_count": 1,
+        "waiting_payment_count": len(payments) - 1,
         "base_amount_kobo": base,
         "available_amount_kobo": available,
-        "salary_balance_kobo": _salary_balance(session, anchor),
+        "salary_balance_kobo": _salary_balance(session, payment),
     }
 
 
@@ -495,8 +507,11 @@ def execute_split(
     idempotency_key: str | None = None,
     pii_encryption_key: str | None = None,
 ) -> SplitExecution | None:
-    """Commit one run over every unsplit salary payment, or return None when automatic work
-    is deferred. The triggering payment must be among them."""
+    """Split salary payments one run each, or return None when automatic work is deferred.
+
+    A manual run splits ``payment_id``, which must be the oldest unsplit one. An automatic run
+    splits every unsplit payment, oldest first, and returns the triggering payment's run.
+    """
     payment = _payment(session, payment_id, owner_id=owner_id, lock=True)
 
     def _already_run() -> SplitExecution | None:
@@ -555,57 +570,71 @@ def execute_split(
         raise ConflictError(
             code="UNCONFIRMED_PAYMENT", message="Only confirmed salary payments can be split."
         )
-    for p in payments:
-        _verify_salary_credit(session, p)
-    anchor = payments[-1]
-    base = sum(p.amount_kobo for p in payments)
-    rules, records, available, readiness = _inputs(session, anchor, total_kobo=base, lock=True)
-    if readiness:
-        if trigger == "automatic":
-            return None
-        raise ForbiddenError(code=readiness[0], message="The salary account is not active.")
-    try:
-        kyc_service.assert_kyc_approved(session, user, action="split_execution", for_update=True)
-    except ForbiddenError:
-        if trigger == "automatic":
-            return None
-        raise
-    if not rules:
-        if trigger == "automatic":
-            return None
-        raise ConflictError(code="NO_ALLOCATIONS", message="No active split rules are available.")
-    # Tier limits share a user-level serialization lock, including committed reserves.
-    now = datetime.now(UTC)
-    plan = plan_split(base, available, rules, _spend_limits(session, user, now))
-    if (
-        expected_provenance == "provider_verified"
-        and not _paystack_payouts_configured()
-        and _pays_beneficiaries(plan)
-    ):
-        if trigger == "automatic":
-            return None
-        raise ConflictError(
-            code="PAYOUT_PROVIDER_UNAVAILABLE",
-            message="Paystack payouts are not configured for verified-funds mode.",
+    if trigger == "manual":
+        if payment.id != payments[0].id:
+            raise _older_payment_first()
+        payments = [payment]
+
+    triggered: SplitExecution | None = None
+    for current in payments:
+        _verify_salary_credit(session, current)
+        base = current.amount_kobo
+        rules, records, available, readiness = _inputs(session, current, total_kobo=base, lock=True)
+        if readiness:
+            if trigger == "automatic":
+                break
+            raise ForbiddenError(code=readiness[0], message="The salary account is not active.")
+        try:
+            kyc_service.assert_kyc_approved(
+                session, user, action="split_execution", for_update=True
+            )
+        except ForbiddenError:
+            if trigger == "automatic":
+                break
+            raise
+        if not rules:
+            if trigger == "automatic":
+                break
+            raise ConflictError(
+                code="NO_ALLOCATIONS", message="No active split rules are available."
+            )
+        # Tier limits share a user-level serialization lock, including committed reserves.
+        # Usage is re-read for every payment, so earlier runs in this loop count against them.
+        now = datetime.now(UTC)
+        plan = plan_split(base, available, rules, _spend_limits(session, user, now))
+        if (
+            expected_provenance == "provider_verified"
+            and not _paystack_payouts_configured()
+            and _pays_beneficiaries(plan)
+        ):
+            # Stop here rather than split a newer payment ahead of this one.
+            if trigger == "automatic":
+                break
+            raise ConflictError(
+                code="PAYOUT_PROVIDER_UNAVAILABLE",
+                message="Paystack payouts are not configured for verified-funds mode.",
+            )
+        account = session.get(CollectionAccount, current.collection_account_id)
+        assert account is not None
+        execution = _record_execution(
+            session,
+            user=user,
+            account=account,
+            payment=current,
+            plan=plan,
+            records=records,
+            base=base,
+            available=available,
+            trigger=trigger,
+            provenance=expected_provenance,
+            idempotency_key=idempotency_key,
+            plan_token=None,
+            pii_encryption_key=pii_encryption_key,
+            now=now,
         )
-    account = session.get(CollectionAccount, anchor.collection_account_id)
-    assert account is not None
-    return _record_execution(
-        session,
-        user=user,
-        account=account,
-        payments=payments,
-        plan=plan,
-        records=records,
-        base=base,
-        available=available,
-        trigger=trigger,
-        provenance=expected_provenance,
-        idempotency_key=idempotency_key,
-        plan_token=None,
-        pii_encryption_key=pii_encryption_key,
-        now=now,
-    )
+        if current.id == payment.id:
+            triggered = execution
+    return triggered
 
 
 def execute_balance_split(
@@ -682,7 +711,7 @@ def execute_balance_split(
         session,
         user=user,
         account=account,
-        payments=[],
+        payment=None,
         plan=plan,
         records=records,
         base=balance,
@@ -701,7 +730,7 @@ def _record_execution(
     *,
     user: User,
     account: CollectionAccount,
-    payments: list[SalaryPayment],
+    payment: SalaryPayment | None,
     plan: Any,
     records: dict[UUID, tuple[SplitRule, Any]],
     base: int,
@@ -713,21 +742,13 @@ def _record_execution(
     pii_encryption_key: str | None,
     now: datetime,
 ) -> SplitExecution:
-    """Persist a checked plan and move its money. No payments means a leftover-balance run."""
-    anchor = payments[-1] if payments else None
-    source = (
-        {
-            "salary_payment_id": str(anchor.id),
-            "salary_payment_ids": [str(p.id) for p in payments],
-        }
-        if anchor
-        else {}
-    )
+    """Persist a checked plan and move its money. No payment means a leftover-balance run."""
+    source = {"salary_payment_id": str(payment.id)} if payment else {}
     successful_count = sum(1 for item in plan.items if item.allocated_kobo > 0)
     skipped_count = sum(1 for item in plan.items if item.allocated_kobo == 0)
     execution = SplitExecution(
         user_id=user.id,
-        salary_payment_id=anchor.id if anchor else None,
+        salary_payment_id=payment.id if payment else None,
         plan_token=plan_token,
         trigger=trigger,
         status=(
@@ -754,16 +775,21 @@ def _record_execution(
         available_amount_kobo=available,
         remaining_kobo=plan.remaining_kobo,
         idempotency_key=idempotency_key if trigger == "manual" else None,
+        # Not the transaction time: runs committed together must still list in payment order.
+        created_at=now,
+        started_at=now,
     )
     session.add(execution)
     session.flush()
-    for p in payments:
+    if payment:
         session.add(
             SplitExecutionPayment(
-                salary_payment_id=p.id, execution_id=execution.id, amount_kobo=p.amount_kobo
+                salary_payment_id=payment.id,
+                execution_id=execution.id,
+                amount_kobo=payment.amount_kobo,
             )
         )
-    session.flush()
+        session.flush()
     for ordinal, decision in enumerate(plan.items, 1):
         rule, destination = records[decision.rule.id]
         item = SplitExecutionItem(
@@ -833,8 +859,8 @@ def _record_execution(
         target_type="split_execution",
         target_id=str(execution.id),
         metadata={
-            "salary_payment_id": str(anchor.id) if anchor else None,
-            "payment_count": len(payments),
+            "salary_payment_id": str(payment.id) if payment else None,
+            "payment_count": 1 if payment else 0,
             "trigger": trigger,
             "funding_provenance": provenance,
         },

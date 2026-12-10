@@ -23,7 +23,7 @@ VerifiedUser = Annotated[User, Depends(require_verified_split_email)]
 
 
 class SplitRequest(BaseRequest):
-    # Optional: a split always covers all unsplit salary; omit to let the server pick the anchor.
+    # Optional: the oldest unsplit salary payment is split first; omit to let the server pick it.
     salary_payment_id: UUID | None = None
 
 
@@ -62,6 +62,9 @@ class SplitResponse(BaseModel):
     plan_token: str | None = None
     currency: str
     payment_count: int | None = None
+    # Salary previews only: when it was paid, and how many more wait after it.
+    salary_paid_at: datetime | None = None
+    waiting_payment_count: int | None = None
     base_amount_kobo: int
     available_amount_kobo: int
     remaining_kobo: int

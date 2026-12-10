@@ -222,6 +222,19 @@ With the defaults (`APP_ENV=development`, `PAYMENT_PROVIDER=auto`,
 
 There is no admin signup. See [Admin accounts](#admin-accounts).
 
+## One run per salary payment
+
+Each salary payment is split on its own, oldest first. A fixed rule applies once per payment and a
+percentage rule takes a share of that payment. Daily and monthly limits add up across the runs.
+
+- The automatic split triggered by a pay-in also splits any older or newer payments still waiting,
+  one run each.
+- Run Now splits one payment per confirmation. `POST /splits/preview` shows the oldest unsplit one
+  (`salary_paid_at`) and how many more wait after it (`waiting_payment_count`). Naming a newer
+  payment returns `409 OLDER_PAYMENT_FIRST`.
+- Runs recorded earlier that covered several payments together stay as they were, with
+  `payment_count` above 1.
+
 ## Rules that are not paid
 
 Rules run in priority order. A rule that cannot be paid is skipped and the others still run. The
@@ -234,7 +247,7 @@ owner gets a `split_skipped` notification, or `split_partial` when only some rul
 
 ## Splitting the leftover balance
 
-`POST /splits/preview` with `{}` covers all unsplit salary. When there is none, it plans over the
+`POST /splits/preview` with `{}` plans the oldest unsplit salary. When there is none, it plans over the
 current salary-account balance instead and returns `source: "balance"`, `salary_payment_id: null`
 and a `plan_token`. Percentage rules take a share of that balance and fixed rules are capped by
 it. Money reserved for pending payouts has already left the balance, so it is not included.
