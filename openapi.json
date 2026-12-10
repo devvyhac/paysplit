@@ -2532,6 +2532,10 @@
             "title": "Last Name",
             "type": "string"
           },
+          "monthly_split_summary_enabled": {
+            "title": "Monthly Split Summary Enabled",
+            "type": "boolean"
+          },
           "phone": {
             "anyOf": [
               {
@@ -2560,7 +2564,8 @@
           "role",
           "status",
           "email_verified_at",
-          "created_at"
+          "created_at",
+          "monthly_split_summary_enabled"
         ],
         "title": "ExportProfile",
         "type": "object"
@@ -3162,6 +3167,31 @@
         "title": "NotificationList",
         "type": "object"
       },
+      "NotificationPreferences": {
+        "properties": {
+          "mandatory": {
+            "items": {
+              "enum": [
+                "security",
+                "verification",
+                "money_movement"
+              ],
+              "type": "string"
+            },
+            "title": "Mandatory",
+            "type": "array"
+          },
+          "optional": {
+            "$ref": "#/components/schemas/OptionalPreferences"
+          }
+        },
+        "required": [
+          "optional",
+          "mandatory"
+        ],
+        "title": "NotificationPreferences",
+        "type": "object"
+      },
       "NotificationResponse": {
         "properties": {
           "amount_kobo": {
@@ -3246,6 +3276,19 @@
           "created_at"
         ],
         "title": "NotificationResponse",
+        "type": "object"
+      },
+      "OptionalPreferences": {
+        "properties": {
+          "monthly_split_summary": {
+            "title": "Monthly Split Summary",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "monthly_split_summary"
+        ],
+        "title": "OptionalPreferences",
         "type": "object"
       },
       "OverviewResponse": {
@@ -5679,6 +5722,20 @@
           }
         },
         "title": "UpdateMeRequest",
+        "type": "object"
+      },
+      "UpdatePreferencesRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "monthly_split_summary": {
+            "title": "Monthly Split Summary",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "monthly_split_summary"
+        ],
+        "title": "UpdatePreferencesRequest",
         "type": "object"
       },
       "UpsertProfileRequest": {
@@ -13466,6 +13523,7 @@
                     "first_name": "Sample",
                     "id": "bf30953a-89fc-46ab-9864-a72cd84a54c0",
                     "last_name": "Placeholder",
+                    "monthly_split_summary_enabled": true,
                     "phone": "+2348000000000",
                     "role": "user",
                     "status": "active"
@@ -13952,6 +14010,243 @@
           }
         ],
         "summary": "List Notifications",
+        "tags": [
+          "Notifications"
+        ]
+      }
+    },
+    "/api/v1/notifications/preferences": {
+      "get": {
+        "description": "Which emails the caller can turn off, and which are always sent.",
+        "operationId": "get_notification_preferences_api_v1_notifications_preferences_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "mandatory": [
+                    "security",
+                    "verification",
+                    "money_movement"
+                  ],
+                  "optional": {
+                    "monthly_split_summary": false
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreferences"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "INVALID_TOKEN": {
+                    "value": {
+                      "error": {
+                        "code": "INVALID_TOKEN",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  },
+                  "MISSING_TOKEN": {
+                    "value": {
+                      "error": {
+                        "code": "MISSING_TOKEN",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "MISSING_TOKEN, INVALID_TOKEN"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "EMAIL_NOT_VERIFIED": {
+                    "value": {
+                      "error": {
+                        "code": "EMAIL_NOT_VERIFIED",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "EMAIL_NOT_VERIFIED"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Notification Preferences",
+        "tags": [
+          "Notifications"
+        ]
+      },
+      "put": {
+        "description": "Turn the optional email on or off. Mandatory notices cannot be turned off.",
+        "operationId": "update_notification_preferences_api_v1_notifications_preferences_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "monthly_split_summary": false
+              },
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePreferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "mandatory": [
+                    "security",
+                    "verification",
+                    "money_movement"
+                  ],
+                  "optional": {
+                    "monthly_split_summary": false
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreferences"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "INVALID_TOKEN": {
+                    "value": {
+                      "error": {
+                        "code": "INVALID_TOKEN",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  },
+                  "MISSING_TOKEN": {
+                    "value": {
+                      "error": {
+                        "code": "MISSING_TOKEN",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "MISSING_TOKEN, INVALID_TOKEN"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "EMAIL_NOT_VERIFIED": {
+                    "value": {
+                      "error": {
+                        "code": "EMAIL_NOT_VERIFIED",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "EMAIL_NOT_VERIFIED"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "REQUEST_TOO_LARGE": {
+                    "value": {
+                      "error": {
+                        "code": "REQUEST_TOO_LARGE",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "REQUEST_TOO_LARGE"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "VALIDATION_ERROR": {
+                    "value": {
+                      "error": {
+                        "code": "VALIDATION_ERROR",
+                        "details": {},
+                        "message": "Human-readable explanation.",
+                        "request_id": "00000000-0000-0000-0000-000000000000"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "VALIDATION_ERROR"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Notification Preferences",
         "tags": [
           "Notifications"
         ]

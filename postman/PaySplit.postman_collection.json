@@ -2353,6 +2353,55 @@
           ]
         },
         {
+          "name": "Get notification preferences",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/notifications/preferences",
+            "header": []
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"monthly summary on\", () => { pm.expect(pm.response.json().optional.monthly_split_summary).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Turn off monthly summary email",
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/api/v1/notifications/preferences",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"monthly_split_summary\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"monthly summary off\", () => { pm.expect(pm.response.json().optional.monthly_split_summary).to.eql(false); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "Dashboard",
           "request": {
             "method": "GET",

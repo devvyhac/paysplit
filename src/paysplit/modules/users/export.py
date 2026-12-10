@@ -39,6 +39,7 @@ class ExportProfile(BaseResponse):
     country: str | None = None
     phone: str | None = None
     expected_salary_day: int | None = None
+    monthly_split_summary_enabled: bool
 
 
 class ExportAccount(BaseResponse):
@@ -169,6 +170,7 @@ def build_export(session: Session, *, user: User, ip_address: str | None) -> Dat
             country=profile.country if profile else None,
             phone=profile.phone if profile else None,
             expected_salary_day=profile.expected_salary_day if profile else None,
+            monthly_split_summary_enabled=user.monthly_split_summary_enabled,
         ),
         accounts=[
             ExportAccount(

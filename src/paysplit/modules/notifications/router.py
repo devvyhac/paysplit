@@ -6,11 +6,12 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.orm import Session
 
 from paysplit.common.db import get_db
+from paysplit.common.schemas import BaseRequest
 from paysplit.modules.auth.dependencies import require_verified_email
 from paysplit.modules.auth.models import User
 from paysplit.modules.notifications import service
@@ -49,6 +50,38 @@ class NotificationList(BaseModel):
     limit: int
     offset: int
     items: list[NotificationResponse]
+
+
+class OptionalPreferences(BaseModel):
+    monthly_split_summary: bool
+
+
+class NotificationPreferences(BaseModel):
+    optional: OptionalPreferences
+    mandatory: list[Literal["security", "verification", "money_movement"]]
+
+
+class UpdatePreferencesRequest(BaseRequest):
+    monthly_split_summary: StrictBool
+
+
+@router.get("/preferences", response_model=NotificationPreferences)
+def get_notification_preferences(user: Verified) -> dict[str, Any]:
+    """Which emails the caller can turn off, and which are always sent."""
+    return service.get_preferences(user)
+
+
+@router.put("/preferences", response_model=NotificationPreferences)
+def update_notification_preferences(
+    payload: UpdatePreferencesRequest, request: Request, user: Verified, session: Database
+) -> dict[str, Any]:
+    """Turn the optional email on or off. Mandatory notices cannot be turned off."""
+    return service.update_preferences(
+        session,
+        user=user,
+        monthly_split_summary=payload.monthly_split_summary,
+        ip_address=request.client.host if request.client else None,
+    )
 
 
 @router.get("", response_model=NotificationList)

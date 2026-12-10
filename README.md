@@ -64,7 +64,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 | Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
 | Balances and salary payments | `GET /api/v1/balances`; paginated `GET /api/v1/salary-payments` and `/{id}`, each showing the split that used the payment |
 | Data export | Owner-only JSON download of the user's own data, account numbers masked |
-| Notifications | Email and in-app notification on salary received, successful payout, failed or reversed payout, and identity verification result; in-app when a split completes or skips rules |
+| Notifications | Email and in-app notification on salary received, successful payout, failed or reversed payout, and identity verification result; in-app when a split completes or skips rules. The only email that can be turned off is the optional monthly split summary (preference stored; the summary is not sent yet) |
 | Operations | Audit log, rate limiting, health probes, admin inspection API, admin pay-in simulator |
 
 ## Requirements
@@ -407,7 +407,7 @@ Errors use one envelope: `{"error": {"code", "message", "details", "request_id"}
 | Rules | `GET`, `POST /rules`, `GET`, `PATCH`, `DELETE /rules/{id}`, `POST /rules/{id}/activate`, `/pause`, `/resume`, `GET /rules/{id}/executions` |
 | Splits | `POST /splits/preview`, `POST /splits/run-now`, `GET /splits`, `GET /splits/{id}`, `POST /splits/{id}/retry-failed` |
 | Transactions | `GET /transactions`, `/transactions/statement`, `/transactions/{id}`, `/transactions/{id}/receipt` |
-| Notifications | `GET /notifications`, `POST /notifications/{id}/read` |
+| Notifications | `GET /notifications`, `POST /notifications/{id}/read`, `GET`/`PUT /notifications/preferences` |
 | Webhooks | `POST /webhooks/payments`, `/webhooks/transfers`, `/webhooks/kyc` (signature-verified) |
 | Admin | `GET /admin/ping`, `/admin/overview`, `/admin/users`, `/admin/users/{id}`, `/admin/salary-payments`, `/admin/reconciliation`, `/admin/audit-logs`, `/admin/simulated-pay-ins` (not in production) |
 | Ops | `GET /health/live`, `GET /health/ready` |

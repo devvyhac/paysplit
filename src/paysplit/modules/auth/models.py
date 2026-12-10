@@ -5,7 +5,17 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    text,
+    true,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -37,6 +47,10 @@ class User(TimestampMixin, Base):
         nullable=True,
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    # The only optional message. Security, verification and money notices ignore it.
+    monthly_split_summary_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
 
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
         back_populates="user",
