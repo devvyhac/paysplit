@@ -1,4 +1,4 @@
-"""The one place that reacts to money events.
+"""The one place that reacts to money and verification events.
 
 Call these inside the transaction that records the event, so the in-app notification and the
 email job commit or roll back with it (AD-4). Their unique keys name the event, not the delivery.
@@ -13,13 +13,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from paysplit.adapters.payment.port import MOCK_TRANSFER_ID_PREFIX
+from paysplit.core.kyc_types import KycStatus
 from paysplit.core.money import Money
 from paysplit.modules.auth.models import User
 from paysplit.modules.notifications import email_templates
 from paysplit.modules.notifications.models import Notification
-from paysplit.worker import JOB_TYPE_SEND_EMAIL, enqueue_job
+from paysplit.worker import JOB_TYPE_KYC_NOTIFICATION, JOB_TYPE_SEND_EMAIL, enqueue_job
 
 if TYPE_CHECKING:
+    from paysplit.modules.kyc.models import KycVerification
     from paysplit.modules.salary.models import SalaryPayment
     from paysplit.modules.splits.models import (
         BeneficiaryTransfer,
@@ -78,6 +80,35 @@ def _recipient_name(item: SplitExecutionItem) -> str:
     return (item.destination_snapshot or {}).get("name") or "your beneficiary"
 
 
+def _run_items(session: Session, execution: SplitExecution) -> list[SplitExecutionItem]:
+    from paysplit.modules.splits.models import SplitExecutionItem
+
+    session.flush()  # sessions run with autoflush=False
+    return list(
+        session.scalars(
+            select(SplitExecutionItem)
+            .where(SplitExecutionItem.execution_id == execution.id)
+            .order_by(SplitExecutionItem.ordinal)
+        )
+    )
+
+
+def _run_transaction_id(execution: SplitExecution, paid: SplitExecutionItem | None) -> str:
+    if execution.salary_payment_id is not None:
+        return f"salary-{execution.salary_payment_id}"
+    # A balance run is only recorded when it pays something, and has no salary to link to.
+    assert paid is not None
+    kind = "allocation" if paid.destination_type == "wallet" else "transfer"
+    return f"{kind}-{paid.id}"
+
+
+def _already_notified(session: Session, event_key: str) -> bool:
+    return (
+        session.scalar(select(Notification.id).where(Notification.event_key == event_key))
+        is not None
+    )
+
+
 def salary_received(session: Session, *, payment: SalaryPayment) -> None:
     """A confirmed salary payment was credited to its owner's salary account."""
     user = session.get(User, payment.user_id)
@@ -107,16 +138,7 @@ def salary_received(session: Session, *, payment: SalaryPayment) -> None:
 
 def split_rules_skipped(session: Session, *, user: User, execution: SplitExecution) -> None:
     """Tell the owner when a new split run left a rule unpaid. Does nothing otherwise."""
-    from paysplit.modules.splits.models import SplitExecutionItem
-
-    session.flush()
-    items = list(
-        session.scalars(
-            select(SplitExecutionItem)
-            .where(SplitExecutionItem.execution_id == execution.id)
-            .order_by(SplitExecutionItem.ordinal)
-        )
-    )
+    items = _run_items(session, execution)
     # A rule that works out to zero had nothing to pay, so it is not worth reporting.
     unpaid = sum(item.requested_kobo for item in items if item.status == "skipped")
     if not unpaid:
@@ -127,13 +149,6 @@ def split_rules_skipped(session: Session, *, user: User, execution: SplitExecuti
         type_, amount = "split_skipped", execution.remaining_kobo
     else:
         type_, amount = "split_partial", unpaid
-    if execution.salary_payment_id is not None:
-        transaction_id = f"salary-{execution.salary_payment_id}"
-    else:
-        # A balance run is only recorded when it pays something, and has no salary to link to.
-        assert paid is not None
-        kind = "allocation" if paid.destination_type == "wallet" else "transfer"
-        transaction_id = f"{kind}-{paid.id}"
     _notify(
         session,
         user=user,
@@ -141,7 +156,61 @@ def split_rules_skipped(session: Session, *, user: User, execution: SplitExecuti
         event_key=f"{type_}:{execution.id}",
         amount_kobo=amount,
         currency=execution.currency,
-        transaction_id=transaction_id,
+        transaction_id=_run_transaction_id(execution, paid),
+    )
+
+
+def split_completed(session: Session, *, user: User, execution: SplitExecution) -> None:
+    """Tell the owner once every rule of a run that had something to pay has been paid.
+
+    Call whenever a run's items may have settled. A run with an unpaid rule never qualifies:
+    `split_rules_skipped` or the failed payout already reported it.
+    """
+    items = _run_items(session, execution)
+    paid = [item for item in items if item.status == "success"]
+    unpaid = any(
+        item.status != "success" and not (item.status == "skipped" and not item.requested_kobo)
+        for item in items
+    )
+    event_key = f"split_completed:{execution.id}"
+    # A reversed payout that is retried and succeeds completes the same run a second time.
+    if not paid or unpaid or _already_notified(session, event_key):
+        return
+    _notify(
+        session,
+        user=user,
+        type_="split_completed",
+        event_key=event_key,
+        amount_kobo=sum(item.allocated_kobo for item in paid),
+        currency=execution.currency,
+        transaction_id=_run_transaction_id(execution, paid[0]),
+    )
+
+
+_KYC_RESULTS = frozenset(
+    {KycStatus.APPROVED, KycStatus.REJECTED, KycStatus.REVERIFICATION_REQUIRED}
+)
+
+
+def kyc_result(session: Session, *, ver: KycVerification, previous_status: str | None) -> None:
+    """Email and notify the owner when a verification newly reaches a result."""
+    status = ver.overall_status
+    if status == previous_status or status not in _KYC_RESULTS:
+        return
+    event_key = f"kyc_{status}:{ver.id}"
+    user = session.get(User, ver.user_id)
+    if user is None or _already_notified(session, event_key):
+        return
+    session.add(Notification(user_id=user.id, type=f"kyc_{status}", event_key=event_key))
+    enqueue_job(
+        session,
+        job_type=JOB_TYPE_KYC_NOTIFICATION,
+        idempotency_key=f"kyc_notify:{ver.id}:{status}",
+        payload={
+            "user_id": str(user.id),
+            "verification_id": str(ver.id),
+            "overall_status": status,
+        },
     )
 
 

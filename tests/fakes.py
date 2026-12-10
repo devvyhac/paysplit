@@ -145,6 +145,7 @@ class FakeVerificationAdapter:
         payload: dict[str, Any],
     ) -> VerificationWebhookEvent:
         raw_status = str(payload.get("status") or "pending_review").lower()
+        user_reference = str(payload.get("vendor_data") or "") or None
         provider_ref = str(payload.get("reference_id") or "")
         event_key = str(payload.get("event_id") or f"evt_{provider_ref}_{raw_status}")
         if raw_status == "approved":
@@ -153,6 +154,7 @@ class FakeVerificationAdapter:
                 event_key=event_key,
                 event_type=str(payload.get("event") or "kyc.approved"),
                 provider_reference=provider_ref,
+                user_reference=user_reference,
                 identity_status=StepStatus.PASSED.value,
                 liveness_status=StepStatus.PASSED.value,
                 overall_status=KycStatus.APPROVED,
@@ -164,6 +166,7 @@ class FakeVerificationAdapter:
                 event_key=event_key,
                 event_type=str(payload.get("event") or "kyc.rejected"),
                 provider_reference=provider_ref,
+                user_reference=user_reference,
                 liveness_status=StepStatus.FAILED.value,
                 overall_status=KycStatus.REJECTED,
                 raw_status=raw_status,
@@ -175,6 +178,7 @@ class FakeVerificationAdapter:
                 event_key=event_key,
                 event_type=str(payload.get("event") or "kyc.reverification_required"),
                 provider_reference=provider_ref,
+                user_reference=user_reference,
                 overall_status=KycStatus.REVERIFICATION_REQUIRED,
                 raw_status=raw_status,
                 failure_reason=str(payload.get("failure_reason") or "Reverification required."),
@@ -184,6 +188,7 @@ class FakeVerificationAdapter:
             event_key=event_key,
             event_type=str(payload.get("event") or "kyc.pending_review"),
             provider_reference=provider_ref,
+            user_reference=user_reference,
             liveness_status=StepStatus.PENDING_REVIEW.value,
             overall_status=KycStatus.PENDING_REVIEW,
             raw_status=raw_status,

@@ -38,8 +38,8 @@ from paysplit.modules.kyc.schemas import (
     StartKycRequest,
     SubmitCodeRequest,
 )
+from paysplit.modules.notifications import money_events
 from paysplit.modules.users.models import UserProfile
-from paysplit.worker import JOB_TYPE_KYC_NOTIFICATION, enqueue_job
 
 _RESTRICTED_ACTION_KINDS = frozenset(item.value for item in RestrictedActionKind)
 
@@ -203,6 +203,7 @@ def start_kyc(
                 payload_reference=result.provider_reference,
             )
         )
+        money_events.kyc_result(session, ver=ver, previous_status=None)
         audit_service.record(
             session,
             action="kyc.started",
@@ -311,12 +312,14 @@ def submit_code(
                 message=code_result.failure_reason or "Invalid or expired verification code.",
             )
 
+        previous_status = ver.overall_status
         ver.identity_status = code_result.identity_status
         ver.overall_status = derive_overall_status(
             code_result.identity_status,
             ver.liveness_status,
         ).value
         ver.failure_reason = None
+        money_events.kyc_result(session, ver=ver, previous_status=previous_status)
         audit_service.record(
             session,
             action="kyc.code_verified",
@@ -393,6 +396,7 @@ def start_liveness(
         }:
             return _to_status_response(ver)
 
+        previous_status = ver.overall_status
         ver.liveness_status = liveness_result.liveness_status
         standalone = ver.provider == "didit" and ver.provider_reference is None
         if liveness_result.overall_status == KycStatus.APPROVED and not standalone:
@@ -402,6 +406,7 @@ def start_liveness(
         if ver.overall_status == KycStatus.APPROVED.value:
             ver.tier = "verified"
         ver.failure_reason = liveness_result.failure_reason
+        money_events.kyc_result(session, ver=ver, previous_status=previous_status)
 
         session.add(
             KycEvent(
@@ -432,25 +437,55 @@ def get_status(session: Session, *, user: User) -> KycStatusResponse:
     return _to_status_response(ver)
 
 
+def _unreferenced_verification(
+    session: Session, event: VerificationWebhookEvent
+) -> KycVerification | None:
+    """The verification a callback is about when no stored reference can match it.
+
+    Didit's standalone checks return no reference, so the callback is matched on the user id we
+    sent as `vendor_data`. Only the user's latest check qualifies, and only while it is undecided.
+    """
+    try:
+        user_id = uuid.UUID(event.user_reference or "")
+    except ValueError:
+        return None
+    ver = _latest_verification(session, user_id, for_update=True)
+    if (
+        ver is None
+        or ver.provider != event.provider
+        or ver.provider_reference is not None
+        or ver.overall_status
+        not in {
+            KycStatus.IN_PROGRESS.value,
+            KycStatus.PENDING_REVIEW.value,
+            KycStatus.ACTION_REQUIRED.value,
+        }
+    ):
+        return None
+    return ver
+
+
 def apply_webhook_event(
     session: Session,
     *,
     event: VerificationWebhookEvent,
 ) -> KycVerification | None:
     """Apply a verified KYC webhook event within the caller's DB transaction."""
-    if not event.provider_reference:
-        return None
-
-    ver = session.scalars(
-        select(KycVerification)
-        .where(
-            KycVerification.provider_reference == event.provider_reference,
-            KycVerification.provider == event.provider,
-        )
-        .with_for_update()
-    ).first()
+    ver = None
+    if event.provider_reference:
+        ver = session.scalars(
+            select(KycVerification)
+            .where(
+                KycVerification.provider_reference == event.provider_reference,
+                KycVerification.provider == event.provider,
+            )
+            .with_for_update()
+        ).first()
+    if ver is None:
+        ver = _unreferenced_verification(session, event)
     if ver is None:
         return None
+    previous_status = ver.overall_status
 
     if (
         ver.overall_status in {KycStatus.APPROVED.value, KycStatus.REVERIFICATION_REQUIRED.value}
@@ -501,16 +536,7 @@ def apply_webhook_event(
             payload_reference=event.event_key,
         )
     )
-    enqueue_job(
-        session,
-        job_type=JOB_TYPE_KYC_NOTIFICATION,
-        idempotency_key=f"kyc_notify:{event.provider}:{event.event_key}",
-        payload={
-            "user_id": str(ver.user_id),
-            "verification_id": str(ver.id),
-            "overall_status": new_overall.value,
-        },
-    )
+    money_events.kyc_result(session, ver=ver, previous_status=previous_status)
     audit_service.record(
         session,
         action="kyc.status_updated",

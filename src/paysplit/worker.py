@@ -322,7 +322,7 @@ def _process_kyc_notification_job(
 
     payload = job.payload
     user_id_raw = payload.get("user_id")
-    overall_status = str(payload.get("overall_status", "updated"))
+    overall_status = str(payload.get("overall_status", "updated")).replace("_", " ")
     if not user_id_raw:
         with session_factory() as session:
             db_job = session.get(Job, job.id)

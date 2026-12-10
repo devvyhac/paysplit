@@ -144,7 +144,7 @@ def apply_outcome(
     ).first()
     if identity is None:
         raise ValueError("unknown transfer reference")
-    session.scalar(select(User).where(User.id == identity.user_id).with_for_update())
+    user = session.scalar(select(User).where(User.id == identity.user_id).with_for_update())
     execution_id = session.scalar(
         select(SplitExecutionItem.execution_id).where(
             SplitExecutionItem.id == identity.execution_item_id
@@ -306,6 +306,8 @@ def apply_outcome(
             else "successful"
         )
         execution.completed_at = datetime.now(UTC)
+    if execution.completed_at is not None and user is not None:
+        money_events.split_completed(session, user=user, execution=execution)
     return transfer
 
 

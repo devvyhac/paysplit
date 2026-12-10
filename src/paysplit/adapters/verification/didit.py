@@ -416,6 +416,7 @@ class DiditVerificationAdapter:
         else:
             data = payload
         provider_reference = str(payload.get("session_id") or data.get("session_id") or "")
+        user_reference = str(payload.get("vendor_data") or data.get("vendor_data") or "")
         event_type = str(
             payload.get("webhook_type")
             or payload.get("event")
@@ -433,7 +434,7 @@ class DiditVerificationAdapter:
             or payload.get("webhook_id")
             or payload.get("id")
             or hashlib.sha256(
-                f"{provider_reference}:{event_type}:{raw_status}".encode()
+                f"{provider_reference or user_reference}:{event_type}:{raw_status}".encode()
             ).hexdigest()
         )
 
@@ -473,4 +474,5 @@ class DiditVerificationAdapter:
             overall_status=overall_status,
             raw_status=raw_status,
             failure_reason=failure_reason,
+            user_reference=user_reference or None,
         )

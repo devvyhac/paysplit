@@ -908,6 +908,7 @@ def _record_execution(
         },
     )
     money_events.split_rules_skipped(session, user=user, execution=execution)
+    money_events.split_completed(session, user=user, execution=execution)
     session.flush()
     return execution
 

@@ -91,6 +91,8 @@ class VerificationWebhookEvent:
     overall_status: KycStatus | None = None
     raw_status: str = ""
     failure_reason: str | None = None
+    # The user id we gave the provider, echoed back (Didit `vendor_data`).
+    user_reference: str | None = None
 
 
 class VerificationProvider(Protocol):

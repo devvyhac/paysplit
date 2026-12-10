@@ -63,7 +63,7 @@ All amounts are integers in **kobo**. Percentages are stored as basis points (10
 | Transfers | Outbox-driven dispatch, status reconciliation, transfer webhooks |
 | Transactions | Filterable history, receipts (PDF), statements (CSV, PDF) |
 | Data export | Owner-only JSON download of the user's own data, account numbers masked |
-| Notifications | Email and in-app notification on salary received, successful payout, and failed or reversed payout; in-app when a split skips rules |
+| Notifications | Email and in-app notification on salary received, successful payout, failed or reversed payout, and identity verification result; in-app when a split completes or skips rules |
 | Operations | Audit log, rate limiting, health probes, admin inspection API, admin pay-in simulator |
 
 ## Requirements
@@ -259,7 +259,8 @@ item's `reason` is `insufficient_funds`, `per_transfer_limit`, `daily_limit`, `m
 
 A salary split that can pay no rule is still recorded, with status `failed` and every item
 `skipped`. The money stays in the salary account and can be split later as leftover balance. The
-owner gets a `split_skipped` notification, or `split_partial` when only some rules were skipped.
+owner gets a `split_skipped` notification, or `split_partial` when only some rules were skipped. A run
+whose rules are all paid gets `split_completed`, once the last payout succeeds.
 
 ## Splitting the leftover balance
 

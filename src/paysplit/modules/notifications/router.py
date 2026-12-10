@@ -31,10 +31,14 @@ class NotificationResponse(BaseModel):
         "payout_reversed",
         "split_partial",
         "split_skipped",
+        "split_completed",
+        "kyc_approved",
+        "kyc_rejected",
+        "kyc_reverification_required",
     ]
-    amount_kobo: int
-    currency: str
-    transaction_id: str
+    amount_kobo: int | None
+    currency: str | None
+    transaction_id: str | None
     read_at: datetime | None
     created_at: datetime
 
