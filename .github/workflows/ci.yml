@@ -19,7 +19,7 @@ jobs:
       - name: Scan for secrets (gitleaks)
         run: >-
           docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.28.0
-          git /repo --redact --no-banner
+          git /repo --redact --no-banner --verbose
 
   verify:
     runs-on: ubuntu-latest
